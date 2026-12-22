@@ -1,68 +1,62 @@
-r"""The Start-menu entry of an installed PlasmaCoop: runs app/event_ui.py exactly as `python event_ui.py` would.
+r"""Start-menu launcher of an installed PlasmaCoop: runs app/event_ui.py as `python event_ui.py` would.
 
-It runs under pythonw.exe, which has no console, so a failure before the window is up would otherwise show nothing at
-all. This catches it, writes the traceback to startup-error.log in the main folder (above program\, where this file
-is), and shows it in a message box.
+It runs under pythonw.exe, which has no console, so a failure before the window opens would show nothing. This
+catches it, writes the traceback to startup-error.log in the main folder (the parent of program\, where this file
+is) and shows it in a message box.
 
-Nothing is imported at the top beyond the stdlib: on Windows every FFT worker re-imports the launching script (see
-event_ui.py), and runpy makes event_ui.py that script, so the workers never run this file's body anyway.
+Only the stdlib is imported at the top: on Windows every FFT worker re-imports the launching script, and runpy makes
+event_ui.py that script, so the workers never run this file's body.
 """
 import os
 import sys
 
 def prepare_environment(here):
-	r"""The environment the app runs in, set in this process (and so inherited by every process it starts). Also
-	called by installer/checks/parity_check.py, so a test Run with FFT workers gets exactly the same.
+	r"""Set the app's environment in this process, so every process it starts inherits it. The test suites call
+	this too, so a test Run with FFT workers gets the same environment.
 
-	here is program\ (this file's folder), the part of the install that never changes; main, the folder above it
+	here is program\ (this file's folder), the part of the install that does not change; main_dir, its parent
 	(THEMIS-FFT-CALCULATOR), holds what does: the settings file, tmp\, cache\ and, by default, data\."""
-	main = os.path.dirname(here)
-	# The settings file lives in the main folder, outside the program files an upgrade replaces whole.
-	os.environ['PLASMACOOP_CONFIG'] = os.path.join(main, 'plasmacoop_config.json')
-	# The shortcut starts this runtime with -I, so the PC's PYTHON* variables (PYTHONUTF8, PYTHONOPTIMIZE,
-	# PYTHONWARNINGS, PYTHONIOENCODING ...) do not configure it. The processes the window starts itself (output explorer,
-	# post-process verifier) are started without -I, so the variables are removed from what they inherit.
+	main_dir = os.path.dirname(here)
+	# The settings file sits in the main folder, outside the program files an upgrade replaces.
+	os.environ['PLASMACOOP_CONFIG'] = os.path.join(main_dir, 'plasmacoop_config.json')
+	# The shortcut starts Python with -I, so the PC's PYTHON* variables do not affect it. The processes the window
+	# starts (output explorer, post-process verifier) run without -I, so the variables are removed for them.
 	for name in [n for n in os.environ if n.upper().startswith('PYTHON')]:
 		os.environ.pop(name, None)
-	# Qt settings another program left in the environment (Anaconda, QGIS, ...) would load ITS plugins into this Qt.
+	# Another program's Qt settings (Anaconda, QGIS, ...) would load its plugins into this Qt.
 	for name in ('QML2_IMPORT_PATH', 'QML_IMPORT_PATH', 'QT_API'):
 		os.environ.pop(name, None)
-	# Qt's own idea of where its plugins are comes from an ANSI Windows call: under a folder name with characters
-	# outside the PC's code page (Greek, Cyrillic, CJK, emoji) it reads 'qt ?????' and finds no platform plugin, and the
-	# window cannot start ("no Qt platform plugin could be initialized"; check-all, 2026-11-30). So it is told, in
-	# Unicode, through the variables Qt reads first. The processes the window starts (output explorer, verifier)
-	# inherit them.
-	plugins = os.path.join(here, 'python', 'Lib', 'site-packages', 'PyQt5', 'Qt5', 'plugins')
-	os.environ['QT_PLUGIN_PATH'] = plugins
-	os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = os.path.join(plugins, 'platforms')
-	# Temporary files go on the drive the app was installed to, in the main folder's tmp\ (Graham, 2026-11-30:
-	# "any temp files should be dealt with on the same drive as where the user selects the app to be stored"), not
-	# in Windows' temp folder on C:. Python's tempfile reads TMPDIR, TEMP, TMP; Windows' GetTempPath (SQLite's
-	# temporary files, Qt) reads TMP, then TEMP; the FFT workers, the output explorer and the verifier inherit them.
-	# It is made here (Setup's settings step may have made it already) and the uninstaller removes it. If it cannot
-	# be made, the window does not start and says why (below), rather than quietly using another drive.
-	tmp = os.path.join(main, 'tmp')
-	os.makedirs(tmp, exist_ok=True)
+	# Qt finds its plugins through an ANSI Windows call: under a folder name outside the PC's code page (Greek,
+	# Cyrillic, CJK, emoji) it reads 'qt ?????', finds no platform plugin and the window cannot start. These
+	# variables, which Qt reads first, give it the path in Unicode.
+	plugins_dir = os.path.join(here, 'python', 'Lib', 'site-packages', 'PyQt5', 'Qt5', 'plugins')
+	os.environ['QT_PLUGIN_PATH'] = plugins_dir
+	os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = os.path.join(plugins_dir, 'platforms')
+	# Temporary files go to the main folder's tmp\, on the drive the user installed to, not Windows' temp folder on
+	# C:. Python's tempfile reads TMPDIR, TEMP, TMP; Windows' GetTempPath (SQLite temp files, Qt) reads TMP, then
+	# TEMP. Setup may have made the folder already; the uninstaller removes it. If it cannot be made, the window
+	# does not start and says why (below) rather than quietly using another drive.
+	tmp_dir = os.path.join(main_dir, 'tmp')
+	os.makedirs(tmp_dir, exist_ok=True)
 	for name in ('TMPDIR', 'TEMP', 'TMP'):
-		os.environ[name] = tmp
-	# Caches the libraries would otherwise write into the user's profile (C: on most PCs) and leave there after an
-	# uninstall: matplotlib's font list (~\.matplotlib), spacepy's settings and leap-second table (~\.spacepy) and
-	# astropy's config (~\.astropy, through spacepy); measured 2026-11-30 (_wsl_scratch/installer_temp_footprint_venv.py).
-	# They go to the main folder's cache\. astropy takes XDG_*_HOME only when its own folder is already there.
-	cache = os.path.join(main, 'cache')
+		os.environ[name] = tmp_dir
+	# Library caches that would otherwise go into the user's profile (usually C:) and stay after an uninstall:
+	# matplotlib's font list (~\.matplotlib), spacepy's settings and leap-second table (~\.spacepy) and astropy's
+	# config (~\.astropy, through spacepy). They go to the main folder's cache\. astropy uses XDG_*_HOME only when
+	# its own folder already exists, so those are made here.
+	cache_dir = os.path.join(main_dir, 'cache')
 	for sub in ('matplotlib', os.path.join('xdg-config', 'astropy'), os.path.join('xdg-cache', 'astropy')):
-		os.makedirs(os.path.join(cache, sub), exist_ok=True)
-	os.environ['MPLCONFIGDIR'] = os.path.join(cache, 'matplotlib')
-	os.environ['SPACEPY'] = cache                                   # spacepy uses <SPACEPY>\.spacepy
-	os.environ['XDG_CONFIG_HOME'] = os.path.join(cache, 'xdg-config')
-	os.environ['XDG_CACHE_HOME'] = os.path.join(cache, 'xdg-cache')
+		os.makedirs(os.path.join(cache_dir, sub), exist_ok=True)
+	os.environ['MPLCONFIGDIR'] = os.path.join(cache_dir, 'matplotlib')
+	os.environ['SPACEPY'] = cache_dir                               # spacepy uses <SPACEPY>\.spacepy
+	os.environ['XDG_CONFIG_HOME'] = os.path.join(cache_dir, 'xdg-config')
+	os.environ['XDG_CACHE_HOME'] = os.path.join(cache_dir, 'xdg-cache')
 
 
 if __name__ == '__main__':
-	# The one lock before anything else (Graham, 2026-12-21: "Place the mutex check before EVERYTHING"). Above this
-	# line only os and sys are imported and prepare_environment defined, not run. While another PlasmaCoop program holds
-	# the lock, take_or_exit says so and this ends, having made nothing, a .pyc neither. event_ui.py's own take_or_exit
-	# then finds the lock held by this process.
+	# The single-instance lock comes before anything else: so far only os and sys are imported. While another
+	# PlasmaCoop program holds the lock, take_or_exit says so and this exits having written nothing, not even a
+	# .pyc. event_ui.py's own take_or_exit later finds the lock already held by this process.
 	bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
 	locked = False
 	try:

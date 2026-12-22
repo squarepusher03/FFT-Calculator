@@ -1,67 +1,58 @@
 """The validation database: what the pipeline already knows about every CDF.
 
-One row per CDF, in one sqlite file in the cache tree, carrying every fact that
+One row per CDF, in one sqlite file at the cache root, holding the facts that
 would otherwise have to be rediscovered by opening the file again:
 
-  status    'pass' or 'fail' -- the RESULT of validating it, not just successes.
-            Graham, 2026-09-25: "you should be storing it there whether it passed
-            or not since that's the whole point; you should be checking that a
-            file has been validated by filename in the database before opening
-            the file and getting hit with the 60ms validation."
+  status    'pass' or 'fail': the result of validating it, failures included,
+            so a file's validity is looked up by name before it is opened.
   attempts  how many times in a row this file has failed to come down intact.
-            Reset to zero the moment it passes -- it describes a CURRENT
-            corruption, not a lifetime tally.
+            Reset to zero when it passes: it describes a CURRENT corruption,
+            not a lifetime tally.
   sidecar   whether this file's segment sidecar has been computed.
 
-Every lookup answers from the database and a stat. Nothing here ever OPENS a CDF:
-that is the whole point, because the open with validation on IS the 60 ms.
+Every lookup answers from the database and a stat. Nothing here ever OPENS a
+CDF: a validated open (the reader checks the whole file) is the cost this
+module exists to avoid paying more than once per file version.
+ffttest._CHECKED_CDFS remembers answers only in memory, so every new process
+and pool worker would pay again; this database keeps them across processes and
+runs.
 
-Why it exists: opening a CDF with the library's file validation on costs ~50-90
-ms, against ~0.4 ms with it off -- nearly all of a check is the library walking
-the file. ffttest._CHECKED_CDFS remembers the answer only in memory, so every new
-process and every pool worker starts empty and pays it all again. A repeat Find
-events was 3-5 s slower than the pickles it replaced for exactly that reason.
-
-The key is the filename plus the field letter. The field is in it because
+The key is the basename plus the field letter. The field is in it because
 _check_cdf reads different variables per field (B: scm acb + qf; E: edp epoch +
-dce + quality; F: fgm b), so "this file is good" is only meaningful for the field
-it was read as.
+dce + quality; F: fgm b), so "this file is good" only means something for the
+field it was read as.
 
-status and sidecar additionally carry the (mtime_ns, size) the file had when they
-were recorded, and only count while both still match. That stat costs microseconds
-and it is what catches a truncated download landing under a name that already
-passed -- the one hole a name-only key would leave open. attempts deliberately
-does NOT check it: it counts failures across refetches, so a counter that reset on
-every new mtime would never reach the limit, and it has to keep answering after
-the file is deleted.
+status and sidecar also carry the (mtime_ns, size) the file had when they were
+recorded, and count only while both still match. That stat costs microseconds
+and catches a truncated download landing under a name that already passed.
+attempts does NOT check it: it counts failures across refetches, so a counter
+reset by every new mtime would never reach the limit, and it has to keep
+answering after the file is deleted.
 
-The 5-strikes rule, Graham 2026-09-25 and 2026-09-27: a file that fails
-validation is deleted on the spot -- no corrupt file outlives its detection, and
-the deletion is what makes the redownload loop fetch it again -- and the failure
-is counted here against its name. Once a name has failed `GIVE_UP_AFTER` times
-the redownload loop stops asking for it, and its name goes in the interval
-manifest's corrupted section so the record of what is missing outlives the file.
-A copy some other download brings back is validated like any file before
-anything reads it: bad, it is deleted and counted; intact, the record clears.
+The redownload rule: a file that fails validation is deleted at once (no
+corrupt file outlives its detection, and the deletion is what makes the
+redownload loop fetch it again), and the failure is counted here against its
+name. Once a name has failed `GIVE_UP_AFTER` times the loop stops asking for
+it, and its name goes in the interval manifest's corrupted section, so the
+record of what is missing outlives the file. A copy some other download brings
+back is validated like any file before anything reads it: bad, it is deleted
+and counted; intact, the record clears.
 
-BASENAME, never the absolute path: the same file is 'E:/PlasmaCoop/...' under the
-Windows venv and '/mnt/e/PlasmaCoop/...' under WSL, and one database serves both.
-MMS burst names carry probe, instrument, mode, date, time and data version, so a
-basename is unique across the whole tree, and v2.2.0 / v2.2.1 are separate rows,
-as they must be.
+BASENAME, never the absolute path: the same file is 'E:/...' under Windows and
+'/mnt/e/...' under WSL, and one database serves both. MMS burst names carry
+probe, instrument, mode, date, time and data version, so a basename is unique
+across the tree, and v2.2.0 / v2.2.1 are separate rows.
 
-Readers NEVER create the database. A pool of workers each creating and locking a
-fresh sqlite file is strictly worse than the checks they were avoiding, and a
-reader has nothing to record anyway.
+Readers NEVER create the database: a pool of workers each creating and locking
+a fresh sqlite file would cost more than the checks they avoid, and a reader
+has nothing to record.
 
-Every failure degrades to "not known", never an exception. The cost of a wrong
-"no" is one validated open -- exactly what the code did before this module. The
-cost of a raise is a broken pipeline.
+Every failure degrades to "not known", never an exception. A wrong "no" costs
+one validated open; a raise would break the pipeline.
 
-sqlite3 is the standard library, so nothing new is installed. It is the format
-rather than a text file because at mission scale (~1.1 M CDFs) a text registry
+sqlite3 rather than a text file: at mission scale (~1.1 M CDFs) a text registry
 would be read whole by every worker and rewritten on every check, where this is
-one indexed lookup per open and readers can read while the parent writes.
+one indexed lookup per open, and readers can read while the parent writes.
 """
 
 import os
@@ -94,12 +85,6 @@ CREATE TABLE IF NOT EXISTS touched (
 )
 '''
 
-# The validation itself is the 60 ms tax; this table is where its answer is kept
-# so it is paid once per file version ever, not once per process (Graham,
-# 2026-09-25: "validity is stored in the database for that file after it's been hit
-# by the 60ms tax, and that database should persist over runs so it'll get better
-# with time").
-#
 # Three different scopes in one row, and the CASEs below are what keep them apart:
 #
 #   status   scoped to the version. New bytes under the same name -> unknown
@@ -132,15 +117,15 @@ ON CONFLICT(name, field) DO UPDATE SET
 def registry_path(pickle_root=None):
 	"""{pickle_root}/cdf_validation.sqlite.
 
-	pickle_root=None falls back to data_paths.PICKLE_ROOT, which is the whole
-	point of the default: the readers that need this most (_cdf_to_df,
-	cdf_time_bounds, _scm_good_segments, _edp_good_segments, fgm_runs) are handed
-	no pickle_root by their callers, so they cannot pass one. Imported lazily so
-	a test can drive every function with an explicit path and never touch E:.
+	pickle_root=None falls back to data_paths.PICKLE_ROOT: the readers that need
+	this most (_cdf_to_df, cdf_time_bounds, _scm_good_segments,
+	_edp_good_segments, fgm_runs) are handed no pickle_root by their callers, so
+	they cannot pass one. Imported lazily so a test can drive every function with
+	an explicit path and never touch the real data folder.
 
 	READS may take this default. WRITES may not -- see _write. A caller that
-	forgets to pass a root would otherwise silently record into the real data
-	drive, which a test run did before that guard existed.
+	forgot to pass a root would otherwise silently record into the real data
+	folder.
 	"""
 	if pickle_root is None:
 		from data_paths import PICKLE_ROOT
@@ -184,8 +169,7 @@ def _connect(path, create):
 	brings one into existence. busy_timeout makes a concurrent writer something
 	to wait out rather than an error to handle; WAL is what lets a worker read
 	while the parent writes, and is skipped quietly on a filesystem that will not
-	grant it (measured 2026-09-24: granted on NTFS natively, on drvfs from WSL,
-	and on ext4).
+	grant it.
 	"""
 	if not create and not os.path.exists(path):
 		return None
@@ -209,13 +193,13 @@ def _connect(path, create):
 
 
 def _row(cdf_path, field, pickle_root, registry):
-	"""(status, sidecar, attempts) for this basename+field, or None.
+	"""(status, sidecar, attempts, mtime_ns, size) for this basename+field, or
+	None.
 
-	Answers for a file that is no longer on disk, which the redownload counter
-	needs, so it does NOT compare the version -- callers that want a
-	version-scoped fact do that themselves. Opens nothing but the database --
-	never the CDF, which is the entire point (Graham: don't check whether a file
-	is validated by opening it).
+	Answers for a file that has left the disk too, which the redownload counter
+	needs, so it does NOT compare the version: callers that want a
+	version-scoped fact compare (mtime_ns, size) themselves. Opens nothing but
+	the database, never the CDF.
 	"""
 	name = os.path.basename(cdf_path)
 	conn = _connect(registry or registry_path(pickle_root), create=False)
@@ -243,10 +227,10 @@ def _write(jobs, status, sidecar, bump, pickle_root, registry):
 	gone still gets its row -- that is why the counter survives deletion.
 	"""
 	# No implicit root on the WRITE path. registry_path()'s fallback exists for
-	# readers that are handed no pickle_root; letting a write take it means any
-	# caller that forgets one records into data_paths.PICKLE_ROOT -- the real data
-	# drive. A test suite did exactly that. Recording nothing is the same
-	# degradation every other failure here takes: the next run redoes the work.
+	# readers that are handed no pickle_root; letting a write take it would let
+	# any caller that forgets one record into data_paths.PICKLE_ROOT, the real
+	# data folder. Recording nothing is the same degradation every other failure
+	# here takes: the next run redoes the work.
 	if registry is None and pickle_root is None:
 		return 0
 	rows = []
@@ -277,10 +261,10 @@ def _write(jobs, status, sidecar, bump, pickle_root, registry):
 def status(cdf_path, field, pickle_root=None, registry=None):
 	"""'pass', 'fail', or None when this exact file has never been validated.
 
-	None means "validate it, and pay the 60 ms". It is also the answer when the
-	file's (mtime_ns, size) no longer match what was recorded -- different bytes
-	under the same name, which is the truncated-refetch case -- and on every
-	failure path, so a reader never has to handle an error, only a cache miss.
+	None means "validate it, and pay for a validated open". It is also the answer
+	when the file's (mtime_ns, size) differ from what was recorded (different
+	bytes under the same name: the truncated-refetch case) and on every failure
+	path, so a reader never has to handle an error, only a cache miss.
 	"""
 	version = _present_version(cdf_path)
 	if version is None:
@@ -318,8 +302,8 @@ def record_passes(jobs, pickle_root=None, registry=None):
 	return _write(jobs, PASS, False, False, pickle_root, registry)
 
 
-# record() was this module's original name for record_pass(); kept so nothing
-# that already calls it has to change (see the no-unilateral-removal rule).
+# Other names for record_pass() and record_passes(), still called (by the tests,
+# among others).
 record = record_pass
 record_many = record_passes
 
@@ -338,9 +322,8 @@ def record_failure(cdf_path, field, pickle_root=None, registry=None):
 def attempts(cdf_path, field, pickle_root=None, registry=None):
 	"""How many times in a row this NAME has failed to come down intact, whatever
 	its bytes look like each time. 0 when unknown, and 0 again as soon as it
-	passes. Survives the file being deleted,
-	which it must -- at the limit the file is gone and the count is all that is
-	left of it."""
+	passes. Survives the file being deleted, which it must: at the limit the
+	file is gone and the count is all that is left of it."""
 	row = _row(cdf_path, field, pickle_root, registry)
 	return 0 if row is None else int(row[2])
 
@@ -387,15 +370,15 @@ def corrupted_names(field=None, pickle_root=None, registry=None, limit=GIVE_UP_A
 def sidecar_done(cdf_path, field, pickle_root=None, registry=None):
 	"""True when this exact file's segment sidecar has been computed.
 
-	False means compute it -- the file has never been touched, or its bytes have
-	changed since, in which case the old sidecar described data that is gone. Graham's rule, 2026-09-25:
-	recalculate a re-downloaded CDF's sidecar, calculate each CDF's sidecar on
-	first touch, and never on a touch after.
+	False means compute it: the file has never been touched, or its bytes have
+	changed since, in which case the sidecar on disk describes data that is gone.
+	The rule: compute each CDF's sidecar on its first touch, recompute it for a
+	re-downloaded CDF, and never on a later touch.
 
 	Why ask here rather than stat the sidecar: at mission scale (~1.1 M CDFs) the
-	existence check plus the staleness compare _segments_via_sidecar does today is
-	two filesystem round trips per file, against one indexed lookup in a database
-	the process has open anyway.
+	existence check plus the staleness compare _segments_via_sidecar does is two
+	filesystem round trips per file, against one indexed lookup in a database the
+	process has open anyway.
 	"""
 	version = _present_version(cdf_path)
 	if version is None:
@@ -430,12 +413,11 @@ def validation(on):
 	"""Hold the file-validation mode at `on` for the block, then restore whatever
 	it was.
 
-	The mode is cdf_file's (since 2026-12-14; the CDF C library's before, whose
-	CDFgetValidate read 1 on and 0 off): on, an open verifies the file's MD5
-	checksum, as the library's validation did. Yields the mode in force on entry,
-	as an int, or None when the reader could not be reached -- in which case the
-	block still runs, just without the guarantee, because failing to toggle a
-	speed optimisation must never stop a read.
+	The mode is cdf_file's: on, an open verifies the file's MD5 checksum. Yields
+	the mode in force on entry, as an int (1 on, 0 off), or None when the reader
+	could not be reached -- in which case the block still runs, just without the
+	guarantee, because failing to toggle a speed optimisation must never stop a
+	read.
 
 	NOTE: this only governs opens made INSIDE the block. The mode is
 	process-global, so any open elsewhere while a thread holds it off will also

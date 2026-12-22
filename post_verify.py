@@ -1,10 +1,8 @@
-"""Post-process verification: every request's CSVs checked by an independent process (Graham, 2026-11-04).
+"""Post-process verification: every request's CSVs checked by an independent process.
 
-  "Post-process verification should start acquisition during the acquisition stage of the whole request so that
-  it can process the FFTs into CSVs then subsequently compare the CSVs to the actual output. The CSVs from
-  post-process verification should be deleted along with the CDFs it uses."
-  "The flagging and storing of differing CSVs should be produced in batches, with their own folder per request,
-  and it should store all per request debugging/logging artifacts."
+While the app acquires a request's data, the verifier downloads its own copies of the CDFs. Once the app has
+written a day's events it recomputes their CSVs from those copies, compares them with the app's, and deletes its
+CSVs and CDFs again. Differing CSVs are stored in batches, in one folder per request, with the request's report.
 
 How a request goes (the event window is the caller; Session is its side):
 
@@ -15,12 +13,14 @@ How a request goes (the event window is the caller; Session is its side):
   Run           begin_run(top_dir, lpf_hz, events) names the request folder and the events; event_done() reports
                 each event as the app writes it; finish() when the Run ends.
   verifying     a day is checked once every event that starts on it has been written: post_verify_method writes
-                the verifier's own CSV for every event, every row recomputed (full verification: Graham, 2026-11-04,
-                "Stick to full verification mode"), and compares it with the app's
+                the verifier's own CSV for every event, every row recomputed (full verification, the only mode),
+                and compares it with the app's
   clean-up      then the day's verifier CSVs and the CDFs no later day needs are deleted
 
-Per request, <top_dir>/verification/ (VERIFY_DIR) holds only (Graham, 2026-11-04: "I don't need a report per day,
-only a report per request and whatever invalid CDFs/CSVs there are that get captured from differing rows"):
+The verifier stops and deletes its job folder when the request is abandoned (a new Find, or the window closed
+before Run). If the app closes during the Run, the Run counts as cancelled and the verifier finishes what it has.
+
+Per request, <top_dir>/verification/ (VERIFY_DIR) holds only:
   report.json     the request's one report, rewritten as it goes (output_explorer.py reads it while the request
                   runs): state, every event's verdict, the conflicts with their groups of differing rows (first and
                   last times), totals, and the verifier's log
@@ -32,6 +32,7 @@ A differing event never stops a request.
 
 Settings (app_config 'post_verify'): enabled, max_staged_gb.
 
+Usage:
     python post_verify.py run <job dir>       the verifier process (Session starts it)
 """
 import json
@@ -60,11 +61,12 @@ UNVERIFIABLE, NO_CSV, ERROR = 'unverifiable', 'no csv', 'error'
 
 
 def settings(cfg=None):
+	"""The 'post_verify' settings over their defaults; cfg None reads the saved settings."""
 	import app_config
 	cfg = app_config.load() if cfg is None else cfg
-	s = {**app_config.DEFAULTS.get('post_verify', {}), **(cfg.get('post_verify') or {})}
-	s['coverage'] = 'full'                  # the only mode (Graham, 2026-11-04: "Stick to full verification mode")
-	return s
+	options = {**app_config.DEFAULTS.get('post_verify', {}), **(cfg.get('post_verify') or {})}
+	options['coverage'] = 'full'                  # full verification is the only mode
+	return options
 
 
 def enabled(cfg=None):
@@ -74,18 +76,18 @@ def enabled(cfg=None):
 # ---------------------------------------------------------------------------- small file helpers
 
 def write_json(path, obj):
-	"""Atomic: a reader (the explorer) sees the old file or the new one, never half of one."""
+	"""Atomic: a reader (the explorer) sees the earlier file or the new one, never half of one."""
 	os.makedirs(os.path.dirname(path), exist_ok=True)
-	tmp = f'{path}.{os.getpid()}.tmp'
-	with open(tmp, 'w', encoding='utf-8') as fh:
+	tmp_path = f'{path}.{os.getpid()}.tmp'
+	with open(tmp_path, 'w', encoding='utf-8') as fh:
 		json.dump(obj, fh, indent=1, default=str)
 	for attempt in range(20):
 		try:
-			os.replace(tmp, path)
+			os.replace(tmp_path, path)
 			return
 		except PermissionError:          # Windows: the explorer has the file open for a moment
 			time.sleep(0.05)
-	os.replace(tmp, path)
+	os.replace(tmp_path, path)                # a last try, which raises if the file is still held
 
 
 def read_json(path, default=None):
@@ -97,28 +99,31 @@ def read_json(path, default=None):
 
 
 def _alive(pid):
+	"""Whether process pid is still running (True when there is no pid to check). On Windows os.kill(pid, 0)
+	would end the process, so the process handle is waited on instead."""
 	if not pid:
 		return True
 	if os.name == 'nt':
 		import ctypes
-		k32 = ctypes.windll.kernel32
-		h = k32.OpenProcess(0x00100000, False, int(pid))       # SYNCHRONIZE
-		if not h:
+		kernel32 = ctypes.windll.kernel32
+		handle = kernel32.OpenProcess(0x00100000, False, int(pid))       # SYNCHRONIZE
+		if not handle:
 			return False
 		try:
-			return k32.WaitForSingleObject(h, 0) == 0x102      # WAIT_TIMEOUT: still running
+			return kernel32.WaitForSingleObject(handle, 0) == 0x102      # WAIT_TIMEOUT: still running
 		finally:
-			k32.CloseHandle(h)
+			kernel32.CloseHandle(handle)
 	try:
 		os.kill(int(pid), 0)
 		return True
 	except ProcessLookupError:
 		return False
-	except PermissionError:
+	except PermissionError:            # it exists, but belongs to another user
 		return True
 
 
 def _event_json(ev, top_dir):
+	"""One event as run.json holds it, with the path of the CSV the app writes for it."""
 	import event_export as ee
 	return {'probe': ev.probe, 'field': ev.field, 'start': ev.start.strftime(EVENT_TIME),
 	        'end': ev.end.strftime(EVENT_TIME), 'clipped_start': bool(ev.clipped_start),
@@ -131,13 +136,13 @@ class Session:
 	"""One request's verifier, from Find events (acquisition) to the end of its Run."""
 
 	def __init__(self, rng, fields, probes, cfg=None, log=print, spawn=True, job_extra=None):
-		"""spawn=False: the caller runs Verifier(job_dir).main() itself (the census, in a thread). job_extra: the
+		"""spawn=False: the caller runs Verifier(job_dir) itself (the census, in a thread). job_extra: the
 		census's options -- all_days (download every day, events or not) and gap_modes ([[field, mode]] also
 		downloaded, for its day hook only)."""
 		import app_config
 		from ffttest import field_burst
 		cfg = app_config.load() if cfg is None else cfg
-		s = settings(cfg)
+		options = settings(cfg)
 		self.key = (rng.start, rng.end, tuple(fields), tuple(probes))
 		self.log = log
 		self.used = False
@@ -145,31 +150,35 @@ class Session:
 		self.job_dir = os.path.join(app_config.cdf_dir(cfg), JOBS_DIR, self.job_id)
 		os.makedirs(self.job_dir, exist_ok=True)
 		bursts = {}
-		for f in fields:
-			inst, mode, fs = field_burst(f)
-			bursts[f] = [inst, mode, float(fs)]
+		for field in fields:
+			instrument, mode, sample_rate = field_burst(field)
+			bursts[field] = [instrument, mode, float(sample_rate)]
 		import event_export as ee
+		# job.json holds everything the verifier needs; parent_pid lets it notice the app closing
 		write_json(os.path.join(self.job_dir, 'job.json'), {
 			'id': self.job_id, 'parent_pid': os.getpid(), 'start': rng.start.strftime(EVENT_TIME),
 			'end': rng.end.strftime(EVENT_TIME), 'fields': list(fields), 'probes': list(probes), 'bursts': bursts,
-			'pad': ee.PAD, 'step': ee.STEP, 'num_bins': ee.NUM_BINS, 'coverage': s['coverage'],
-			'max_staged_gb': float(s.get('max_staged_gb', 20)), 'concurrent': app_config.download_concurrent(cfg),
-			**(job_extra or {})})
+			'pad': ee.PAD, 'step': ee.STEP, 'num_bins': ee.NUM_BINS, 'coverage': options['coverage'],
+			'max_staged_gb': float(options.get('max_staged_gb', 20)),
+			'concurrent': app_config.download_concurrent(cfg), **(job_extra or {})})
 		self.proc = None
 		if spawn:
 			# No output file: the verifier logs to run.log, and an open file could not be deleted with its job folder
 			# on Windows. A crash before its log is open goes to crash.txt.
-			flags = 0x08000000 if os.name == 'nt' else 0                # CREATE_NO_WINDOW
+			creation_flags = 0x08000000 if os.name == 'nt' else 0                # CREATE_NO_WINDOW
 			self.proc = subprocess.Popen([sys.executable, os.path.join(PROJECT, 'post_verify.py'), 'run',
 			                              self.job_dir], cwd=PROJECT, stdout=subprocess.DEVNULL,
-			                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=flags)
+			                             stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+			                             creationflags=creation_flags)
 		log(f'Post-process verification: started; it downloads its own copies of the CDFs into {self.job_dir}')
 
 	def matches(self, rng, fields, probes):
+		"""Whether this session, not yet used by a Run, was started for the same request."""
 		return not self.used and self.key == (rng.start, rng.end, tuple(fields), tuple(probes))
 
 	def begin_run(self, top_dir, lpf_hz, events):
-		"""The Run's request folder and its events, in the order it writes them. Index i is event_done's."""
+		"""The Run's request folder and its events, in the order it writes them; event_done(i, ...) indexes this
+		list."""
 		self.used = True
 		self.top_dir = top_dir
 		write_json(os.path.join(self.job_dir, 'run.json'), {
@@ -178,16 +187,19 @@ class Session:
 		self.log(f'Post-process verification: results in {os.path.join(top_dir, VERIFY_DIR)}')
 
 	def event_done(self, i, outcome):
+		"""Append event i's outcome to done.jsonl, which the verifier reads as it grows."""
 		import event_export as ee
 		written = outcome in (ee.WRITTEN, ee.WRITTEN_NO_FCE)
 		with open(os.path.join(self.job_dir, 'done.jsonl'), 'ab') as fh:
 			fh.write((json.dumps({'i': i, 'outcome': 'written' if written else str(outcome)}) + '\n').encode('utf-8'))
 
 	def finish(self, cancelled=False):
+		"""Tell the verifier the Run has ended."""
 		write_json(os.path.join(self.job_dir, 'finished.json'), {'cancelled': bool(cancelled)})
 
 	def abandon(self):
-		"""The request went no further (a new Find, or the window closed before Run): stop and delete."""
+		"""The request went no further (a new Find, or the window closed before Run): the verifier stops and
+		deletes its job folder. No effect once a Run has used the session."""
 		if not self.used:
 			open(os.path.join(self.job_dir, 'abandon'), 'w').close()
 
@@ -195,6 +207,9 @@ class Session:
 # ---------------------------------------------------------------------------- the verifier process
 
 class Verifier:
+	"""The verifier process: reads the app's messages from the job folder, downloads in a thread of its own, and
+	checks the request's days in order."""
+
 	def __init__(self, job_dir, day_hook=None):
 		"""day_hook(day, files): called once per day, after its check and before its CDFs are deleted, with the
 		day's downloaded files [(probe, field, mode, path)] -- the census reads its gap rows from them."""
@@ -205,26 +220,26 @@ class Verifier:
 		self.kept_dir = os.path.join(job_dir, 'kept')
 		self.start = datetime.strptime(self.job['start'], EVENT_TIME)
 		self.end = datetime.strptime(self.job['end'], EVENT_TIME)
-		last = (self.end - timedelta(microseconds=1)).date()
+		last_day = (self.end - timedelta(microseconds=1)).date()   # a request ending at midnight ends the day before
 		self.days = []
-		d = self.start.date()
-		while d <= last:
-			self.days.append(d)
-			d += timedelta(days=1)
+		day = self.start.date()
+		while day <= last_day:
+			self.days.append(day)
+			day += timedelta(days=1)
 		self.lock = threading.Lock()
 		self.log_lines = []
 		self.log_path = os.path.join(job_dir, 'run.log')
-		self.run = None
+		self.run = None                    # run.json, once the Run has begun
 		self.verify_dir = None
 		self.done = {}                     # event index -> outcome
-		self.done_pos = 0
-		self.finished = None
-		self.day_state = {d.isoformat(): 'queued' for d in self.days}
-		self.units = {}                    # day -> [(url, dst, size)]
-		self.staged = set()                # dst paths on disk
-		self.keep = set()                  # dst paths kept as evidence
+		self.done_pos = 0                  # bytes of done.jsonl read so far
+		self.finished = None               # finished.json, once the Run has ended
+		self.day_state = {day.isoformat(): 'queued' for day in self.days}
+		self.units = {}                    # day -> [(url, staged path, size)]: the files its check needs
+		self.staged = set()                # staged paths on disk
+		self.keep = set()                  # staged paths kept as evidence of a differing event
 		self.pending_keep = []             # (staged path, where it is kept), moved once no later day needs it
-		self.processed = set()
+		self.processed = set()             # days checked or passed over
 		self.events_status = {}
 		self.conflicts = []
 		self.batches = 0
@@ -249,9 +264,9 @@ class Verifier:
 
 	def staged_bytes(self):
 		total = 0
-		for p in list(self.staged):
+		for path in list(self.staged):         # a copy: the download thread adds to the set
 			try:
-				total += os.path.getsize(p)
+				total += os.path.getsize(path)
 			except OSError:
 				pass
 		return total
@@ -272,29 +287,30 @@ class Verifier:
 	# -- the app's messages
 
 	def poll_app(self):
+		"""Read what the app has written since the last poll: run.json, new lines of done.jsonl, finished.json."""
 		if self.run is None:
 			run = read_json(os.path.join(self.job_dir, 'run.json'))
 			if run:
 				self.run = run
-				for e in run['events']:
-					e['start_dt'] = datetime.strptime(e['start'], EVENT_TIME)
-					e['end_dt'] = datetime.strptime(e['end'], EVENT_TIME)
+				for event in run['events']:
+					event['start_dt'] = datetime.strptime(event['start'], EVENT_TIME)
+					event['end_dt'] = datetime.strptime(event['end'], EVENT_TIME)
 				self.verify_dir = run['verify_dir']
 				os.makedirs(self.verify_dir, exist_ok=True)
 				try:
-					os.remove(os.path.join(self.job_dir, REPORT))
+					os.remove(os.path.join(self.job_dir, REPORT))     # the report moves to verify_dir
 				except OSError:
 					pass
 				import post_verify_method as m
 				with self.lock:
-					for e in run['events']:
-						key = m.event_key({**e}, run['top_dir'])
-						e['key'] = key
-						self.events_status[key] = {'state': WAITING, 'probe': e['probe'], 'field': e['field'],
-						                           'start': e['start'], 'end': e['end']}
-				days_with = {e['start_dt'].date() for e in run['events']}
+					for event in run['events']:
+						key = m.event_key({**event}, run['top_dir'])
+						event['key'] = key
+						self.events_status[key] = {'state': WAITING, 'probe': event['probe'], 'field': event['field'],
+						                           'start': event['start'], 'end': event['end']}
+				days_with_events = {event['start_dt'].date() for event in run['events']}
 				for d in self.days:
-					if (d not in days_with and d.isoformat() not in self.processed
+					if (d not in days_with_events and d.isoformat() not in self.processed
 					        and not self.job.get('all_days')):
 						self.day_state[d.isoformat()] = 'no events'
 				self.extend_units()
@@ -315,13 +331,15 @@ class Verifier:
 						continue
 					d = json.loads(line)
 					self.done[d['i']] = d['outcome']
-					e = self.run['events'][d['i']]
+					event = self.run['events'][d['i']]
 					with self.lock:
-						self.events_status[e['key']]['state'] = EXPORTED if d['outcome'] == 'written' else NO_CSV
+						self.events_status[event['key']]['state'] = EXPORTED if d['outcome'] == 'written' else NO_CSV
 			if self.finished is None:
 				self.finished = read_json(os.path.join(self.job_dir, 'finished.json'))
 
 	def abandoned(self):
+		"""Why the verifier must stop now, or None. An app that closed during the Run only ends the Run: the days it
+		wrote are still checked."""
 		if os.path.exists(os.path.join(self.job_dir, 'abandon')):
 			return 'abandoned by the app'
 		if not _alive(self.job.get('parent_pid')):
@@ -334,17 +352,19 @@ class Verifier:
 	# -- what to download
 
 	def list_files(self):
+		"""List every (probe, field, mode) on CDAWeb, from a day before the request to a day after it."""
 		self.listings = {}
-		t0, t1 = self.start - timedelta(days=1), self.end + timedelta(days=1)
+		list_start, list_end = self.start - timedelta(days=1), self.end + timedelta(days=1)
 		import post_verify_fetch as pf
-		sets = [(field, self.job['bursts'][field][1]) for field in self.job['fields']]
-		sets += [tuple(x) for x in self.job.get('gap_modes', []) if tuple(x) not in sets]
+		field_modes = [(field, self.job['bursts'][field][1]) for field in self.job['fields']]
+		field_modes += [tuple(pair) for pair in self.job.get('gap_modes', []) if tuple(pair) not in field_modes]
 		for probe in self.job['probes']:
-			for field, mode in sets:
-				files = pf.listing(probe, field, mode, t0, t1)
+			for field, mode in field_modes:
+				files = pf.listing(probe, field, mode, list_start, list_end)
 				self.listings[(probe, field, mode)] = files
 				self.log(f'listed MMS{probe} {field} ({pf.INSTRUMENT[field]}/{mode}): {len(files)} file(s), '
-				         f'{sum(f["size"] for f in files) / 1e9:.2f} GB from {t0:%Y-%m-%d} to {t1:%Y-%m-%d}')
+				         f'{sum(f["size"] for f in files) / 1e9:.2f} GB from {list_start:%Y-%m-%d} to '
+				         f'{list_end:%Y-%m-%d}')
 		self.extend_units()
 
 	def extend_units(self):
@@ -355,34 +375,37 @@ class Verifier:
 		import post_verify_fetch as pf
 		with self.lock:
 			for d in self.days:
-				lo = datetime.combine(d, datetime.min.time())
-				hi = min(lo + timedelta(days=1), self.end)
-				lo = max(lo, self.start)
+				day_start = datetime.combine(d, datetime.min.time())
+				day_end = min(day_start + timedelta(days=1), self.end)
+				day_start = max(day_start, self.start)
 				if self.run is not None:
-					ends = [e['end_dt'] for e in self.run['events'] if e['start_dt'].date() == d]
-					hi = max([hi] + ends)
+					event_ends = [e['end_dt'] for e in self.run['events'] if e['start_dt'].date() == d]
+					day_end = max([day_end] + event_ends)
 				unit = []
 				for (probe, field, mode), files in self.listings.items():
-					idx = [i for i, f in enumerate(files) if lo <= f['stamp'] < hi]
-					if not idx:
-						before = [i for i, f in enumerate(files) if f['stamp'] < lo]
-						after = [i for i, f in enumerate(files) if f['stamp'] >= hi]
-						idx = before[-2:] + after[:1]               # a request inside one file: it and its neighbours
+					indices = [i for i, f in enumerate(files) if day_start <= f['stamp'] < day_end]
+					if not indices:
+						before = [i for i, f in enumerate(files) if f['stamp'] < day_start]
+						after = [i for i, f in enumerate(files) if f['stamp'] >= day_end]
+						indices = before[-2:] + after[:1]           # a request inside one file: it and its neighbours
 					else:
-						idx = list(range(max(idx[0] - 2, 0), min(idx[-1] + 2, len(files))))
-					for i in idx:
-						f = files[i]
-						unit.append((f['url'], pf.local_path(self.stage, probe, field, mode, f), f['size']))
+						indices = list(range(max(indices[0] - 2, 0), min(indices[-1] + 2, len(files))))
+					for i in indices:
+						entry = files[i]
+						unit.append((entry['url'], pf.local_path(self.stage, probe, field, mode, entry), entry['size']))
 				self.units[d.isoformat()] = unit
 
 	def needs_download(self, day):
+		"""Whether the day (an ISO date) still needs its files: False once it is known to have no events, or has
+		been checked or skipped."""
 		return self.day_state.get(day) not in ('no events', 'verified', 'skipped')
 
 	# -- the download thread
 
 	def downloader(self):
+		"""Stage each day's files in day order, staying under max_staged_gb ahead of the checks."""
 		import post_verify_fetch as pf
-		cap = self.job['max_staged_gb'] * 1e9
+		cap_bytes = self.job['max_staged_gb'] * 1e9
 		for d in self.days:
 			day = d.isoformat()
 			while not self.stop.is_set():
@@ -390,11 +413,12 @@ class Verifier:
 					break
 				with self.lock:
 					unit = list(self.units.get(day, []))
-				new = [j for j in unit if j[1] not in self.staged]
-				need = sum(j[2] for j in new)
-				earliest = min((x.isoformat() for x in self.days if x.isoformat() not in self.processed
-				                and self.needs_download(x.isoformat())), default=day)
-				if day == earliest or self.staged_bytes() + need <= cap:
+				unstaged = [job for job in unit if job[1] not in self.staged]
+				need_bytes = sum(job[2] for job in unstaged)
+				earliest_day = min((other.isoformat() for other in self.days if other.isoformat() not in self.processed
+				                    and self.needs_download(other.isoformat())), default=day)
+				# the earliest unchecked day downloads whatever the cap, so the cap can never stall the checks
+				if day == earliest_day or self.staged_bytes() + need_bytes <= cap_bytes:
 					break
 				time.sleep(POLL_S)
 			if self.stop.is_set():
@@ -406,112 +430,119 @@ class Verifier:
 				self.day_state[day] = 'downloading'
 			failed = pf.download(unit, concurrent=self.job.get('concurrent', 8), cancelled=self.stop.is_set,
 			                     log=self.log)
-			got = 0
-			for _url, dst, size in unit:
-				if dst not in failed and os.path.exists(dst):
-					if dst not in self.staged:
-						got += size
-					self.staged.add(dst)
+			new_bytes = 0
+			for _url, path, size in unit:
+				if path not in failed and os.path.exists(path):
+					if path not in self.staged:
+						new_bytes += size
+					self.staged.add(path)
 			with self.lock:
-				self.totals['downloaded_bytes'] += got
+				self.totals['downloaded_bytes'] += new_bytes
 				self.totals['download_failures'] += len(failed)
 				if self.day_state[day] == 'downloading':
 					self.day_state[day] = 'download failed' if failed else 'staged'
-			self.log(f'{day}: {len(unit)} file(s) staged ({got / 1e9:.2f} GB new), {len(failed)} failed')
+			self.log(f'{day}: {len(unit)} file(s) staged ({new_bytes / 1e9:.2f} GB new), {len(failed)} failed')
 
 	# -- checking a day
 
 	def day_ready(self, day):
+		"""Whether the day can be checked now: its files are staged (or failed) and every event starting on it is
+		reported, or the Run has ended. Downloads any files the day gained once the Run named its events."""
 		if self.run is None or self.day_state.get(day) not in ('staged', 'download failed'):
 			return False
-		idx = [i for i, e in enumerate(self.run['events']) if e['start_dt'].date().isoformat() == day]
-		if not (all(i in self.done for i in idx) or self.finished is not None):
+		event_indices = [i for i, e in enumerate(self.run['events']) if e['start_dt'].date().isoformat() == day]
+		if not (all(i in self.done for i in event_indices) or self.finished is not None):
 			return False
 		with self.lock:
-			missing = [j for j in self.units.get(day, []) if j[1] not in self.staged]
+			missing = [job for job in self.units.get(day, []) if job[1] not in self.staged]
 		if missing and self.day_state[day] == 'staged':
 			# the day's files grew once the Run named its events (an event running past midnight)
 			import post_verify_fetch as pf
 			failed = pf.download(missing, concurrent=self.job.get('concurrent', 8), log=self.log)
-			for _u, dst, size in missing:
-				if dst not in failed and os.path.exists(dst):
-					self.staged.add(dst)
+			for _url, path, size in missing:
+				if path not in failed and os.path.exists(path):
+					self.staged.add(path)
 					self.totals['downloaded_bytes'] += size
 			if failed:
 				self.day_state[day] = 'download failed'
 		return True
 
 	def check_day(self, day):
+		"""Check the events starting on the day (post_verify_method.verify_day) and record their verdicts."""
 		import post_verify_method as m
 		run = self.run
-		evs = []
-		for i, e in enumerate(run['events']):
-			if e['start_dt'].date().isoformat() != day:
+		day_events = []
+		for i, event in enumerate(run['events']):
+			if event['start_dt'].date().isoformat() != day:
 				continue
 			if i not in self.done:
 				with self.lock:
-					self.events_status[e['key']]['state'] = NOT_EXPORTED
+					self.events_status[event['key']]['state'] = NOT_EXPORTED
 				continue
-			evs.append({'key': e['key'], 'probe': e['probe'], 'field': e['field'], 'start': e['start_dt'],
-			            'end': e['end_dt'], 'clipped_start': e['clipped_start'], 'clipped_end': e['clipped_end'],
-			            'outcome': self.done[i], 'csv': e['csv'] if self.done[i] == 'written' else None})
+			day_events.append({'key': event['key'], 'probe': event['probe'], 'field': event['field'],
+			                   'start': event['start_dt'], 'end': event['end_dt'],
+			                   'clipped_start': event['clipped_start'], 'clipped_end': event['clipped_end'],
+			                   'outcome': self.done[i], 'csv': event['csv'] if self.done[i] == 'written' else None})
 		if self.day_state[day] == 'download failed':
 			with self.lock:
-				for e in evs:
-					st = self.events_status[e['key']]
-					st['state'] = UNVERIFIABLE if e['csv'] else NO_CSV
-					st['issues'] = ['its CDFs could not all be downloaded for the check']
-				self.totals['unverifiable'] += sum(1 for e in evs if e['csv'])
+				for event in day_events:
+					status = self.events_status[event['key']]
+					status['state'] = UNVERIFIABLE if event['csv'] else NO_CSV
+					status['issues'] = ['its CDFs could not all be downloaded for the check']
+				self.totals['unverifiable'] += sum(1 for event in day_events if event['csv'])
 				self.day_state[day] = 'verified'
-			self.log(f'{day}: not checked, some of its CDFs could not be downloaded; {len(evs)} event(s) unverifiable')
+			self.log(f'{day}: not checked, some of its CDFs could not be downloaded; {len(day_events)} event(s) '
+			         f'unverifiable')
 			return
 		with self.lock:
 			self.day_state[day] = 'verifying'
 		self.write_status()
-		work = os.path.join(self.job_dir, 'work', day)
-		bursts = {f: tuple(v) for f, v in self.job['bursts'].items()}
+		work_dir = os.path.join(self.job_dir, 'work', day)
+		bursts = {field: tuple(burst) for field, burst in self.job['bursts'].items()}
 		try:
-			rep = m.verify_day(day, evs, run['top_dir'], self.stage, run['lpf_hz'], (self.start, self.end),
-			                   pad=self.job['pad'], step=self.job['step'], num_bins=self.job['num_bins'],
-			                   bursts=bursts, mode=self.job['coverage'], work_dir=work)
+			report = m.verify_day(day, day_events, run['top_dir'], self.stage, run['lpf_hz'], (self.start, self.end),
+			                      pad=self.job['pad'], step=self.job['step'], num_bins=self.job['num_bins'],
+			                      bursts=bursts, mode=self.job['coverage'], work_dir=work_dir)
 		except Exception:
 			tb = traceback.format_exc()
 			self.log(f'{day}: the check itself raised; its events are left unjudged\n{tb}')
 			with self.lock:
 				self.day_state[day] = 'error'
-				for e in evs:
-					self.events_status[e['key']]['state'] = ERROR
+				for event in day_events:
+					self.events_status[event['key']]['state'] = ERROR
 				self.day_errors[day] = tb.strip().splitlines()[-1]
-			shutil.rmtree(work, ignore_errors=True)
+			shutil.rmtree(work_dir, ignore_errors=True)
 			return
-		differing = {k: r for k, r in rep['events'].items() if r['state'] == DIFFERS}
+		differing = {key: result for key, result in report['events'].items() if result['state'] == DIFFERS}
 		if differing:
-			self.store_batch(day, rep, differing)
+			self.store_batch(day, report, differing)
 		with self.lock:
-			for k, r in rep['events'].items():
-				st = self.events_status.setdefault(k, {})
-				st.update(state=r['state'])
-				if 'compare' in r:
-					st['rows_compared'] = r['compare']['rows_compared']
-					st['differing_rows'] = r['compare']['differing']
-				if r.get('issues'):
-					st['issues'] = r['issues']
+			for key, result in report['events'].items():
+				status = self.events_status.setdefault(key, {})
+				status.update(state=result['state'])
+				if 'compare' in result:
+					status['rows_compared'] = result['compare']['rows_compared']
+					status['differing_rows'] = result['compare']['differing']
+				if result.get('issues'):
+					status['issues'] = result['issues']
 			self.totals['days_checked'] += 1
-			self.totals['csvs'] += rep['csvs']
-			self.totals['rows'] += rep['rows']
-			self.totals['rows_recomputed'] += rep['rows_recomputed']
-			self.totals['events_recomputed'] += len(rep['sampled'])
-			self.totals['unverifiable'] += len(rep['unverifiable'])
-			self.totals['max_rel_err'] = max(self.totals['max_rel_err'], rep['max_rel_err'])
+			self.totals['csvs'] += report['csvs']
+			self.totals['rows'] += report['rows']
+			self.totals['rows_recomputed'] += report['rows_recomputed']
+			self.totals['events_recomputed'] += len(report['sampled'])
+			self.totals['unverifiable'] += len(report['unverifiable'])
+			self.totals['max_rel_err'] = max(self.totals['max_rel_err'], report['max_rel_err'])
 			self.totals['differing_events'] += len(differing)
-			self.totals['differing_rows'] += sum(r.get('compare', {}).get('differing', 0) for r in differing.values())
+			self.totals['differing_rows'] += sum(result.get('compare', {}).get('differing', 0)
+			                                     for result in differing.values())
 			self.day_state[day] = 'verified'
-		shutil.rmtree(work, ignore_errors=True)
-		self.log(f'{day}: {rep["csvs"]} CSV(s), {len(rep["sampled"])} recomputed ({rep["rows_recomputed"]} rows), '
-		         f'{len(differing)} differing, {len(rep["unverifiable"])} unverifiable, max relative error '
-		         f'{rep["max_rel_err"]:.2e}, {rep["seconds"]} s')
+		shutil.rmtree(work_dir, ignore_errors=True)
+		self.log(f'{day}: {report["csvs"]} CSV(s), {len(report["sampled"])} recomputed '
+		         f'({report["rows_recomputed"]} rows), {len(differing)} differing, {len(report["unverifiable"])} '
+		         f'unverifiable, max relative error {report["max_rel_err"]:.2e}, {report["seconds"]} s')
 
 	def run_hook(self, day):
+		"""Call the day hook with the day's staged files; an error in it is logged and kept, not raised."""
 		if self.day_hook is None:
 			return
 		import post_verify_fetch as pf
@@ -519,10 +550,10 @@ class Verifier:
 		with self.lock:
 			unit = list(self.units.get(day, []))
 		for (probe, field, mode), listed in self.listings.items():
-			for f in listed:
-				p = pf.local_path(self.stage, probe, field, mode, f)
-				if any(p == j[1] for j in unit) and p in self.staged:
-					files.append((probe, field, mode, p))
+			for entry in listed:
+				path = pf.local_path(self.stage, probe, field, mode, entry)
+				if any(path == job[1] for job in unit) and path in self.staged:
+					files.append((probe, field, mode, path))
 		try:
 			self.day_hook(day, files)
 		except Exception:
@@ -538,24 +569,25 @@ class Verifier:
 		same_drive = (os.path.splitdrive(os.path.abspath(self.verify_dir))[0].lower()
 		              == os.path.splitdrive(os.path.abspath(self.stage))[0].lower())
 		entries = []
-		for key, r in differing.items():
-			sub = os.path.join(self.verify_dir, DIFFERING, key.replace('/', '_').replace(':', '-'))
-			os.makedirs(sub, exist_ok=True)
-			if r.get('csv') and os.path.exists(r['csv']):
-				shutil.copy2(r['csv'], os.path.join(sub, 'app.csv'))
-			if r.get('verifier_csv') and os.path.exists(r['verifier_csv']):
-				shutil.move(r['verifier_csv'], os.path.join(sub, 'verifier.csv'))
+		for key, result in differing.items():
+			# one flat folder per event key; a Windows file name cannot hold ':' (an event tag has one)
+			event_dir = os.path.join(self.verify_dir, DIFFERING, key.replace('/', '_').replace(':', '-'))
+			os.makedirs(event_dir, exist_ok=True)
+			if result.get('csv') and os.path.exists(result['csv']):
+				shutil.copy2(result['csv'], os.path.join(event_dir, 'app.csv'))
+			if result.get('verifier_csv') and os.path.exists(result['verifier_csv']):
+				shutil.move(result['verifier_csv'], os.path.join(event_dir, 'verifier.csv'))
 			kept = []
-			for p in r.get('cdfs', []):
-				self.keep.add(p)
-				dst = (os.path.join(sub, os.path.basename(p)) if same_drive
-				       else os.path.join(self.kept_dir, os.path.basename(p)))
-				kept.append(dst)
-				self.pending_keep.append((p, dst))
+			for cdf_path in result.get('cdfs', []):
+				self.keep.add(cdf_path)
+				kept_path = (os.path.join(event_dir, os.path.basename(cdf_path)) if same_drive
+				             else os.path.join(self.kept_dir, os.path.basename(cdf_path)))
+				kept.append(kept_path)
+				self.pending_keep.append((cdf_path, kept_path))
 			entries.append({'event': key, 'day': day, 'batch': self.batches,
-			                'folder': os.path.relpath(sub, self.verify_dir).replace('\\', '/'),
-			                'groups': r.get('compare', {}).get('groups', []), 'issues': r.get('issues', []),
-			                'rows_compared': r.get('compare', {}).get('rows_compared'), 'cdfs': kept})
+			                'folder': os.path.relpath(event_dir, self.verify_dir).replace('\\', '/'),
+			                'groups': result.get('compare', {}).get('groups', []), 'issues': result.get('issues', []),
+			                'rows_compared': result.get('compare', {}).get('rows_compared'), 'cdfs': kept})
 		with self.lock:
 			self.conflicts.extend(entries)
 		self.log(f'{day}: batch {self.batches}: {len(entries)} differing event(s) stored in '
@@ -577,14 +609,14 @@ class Verifier:
 			shutil.move(src, dst)
 			self.staged.discard(src)
 		self.pending_keep = [(s, d) for s, d in self.pending_keep if os.path.exists(s)]
-		for p in list(self.staged):
-			if p in needed or p in self.keep:
+		for path in list(self.staged):
+			if path in needed or path in self.keep:
 				continue
 			try:
-				os.remove(p)
+				os.remove(path)
 			except OSError:
 				pass
-			self.staged.discard(p)
+			self.staged.discard(path)
 		if final:
 			shutil.rmtree(self.stage, ignore_errors=True)
 
@@ -608,6 +640,7 @@ class Verifier:
 			return 1
 
 	def main(self):
+		"""The verifier's loop: poll the app, check each day once it is ready, then clean up. Returns 0."""
 		self.log(f'post-process verification {self.job["id"]}: {self.job["start"]} to {self.job["end"]}, '
 		         f'{"".join(self.job["fields"])}, MMS{",".join(map(str, self.job["probes"]))}, every row, '
 		         f'at most {self.job["max_staged_gb"]:g} GB staged')
@@ -616,27 +649,28 @@ class Verifier:
 		except Exception as exc:  # noqa: BLE001
 			self.state, self.message = ERROR, f'CDAWeb listing failed: {exc}'
 			self.log(self.message)
-		dl = threading.Thread(target=self.downloader, daemon=True) if self.state != ERROR else None
-		if dl:
-			dl.start()
+		download_thread = threading.Thread(target=self.downloader, daemon=True) if self.state != ERROR else None
+		if download_thread:
+			download_thread.start()
 		while True:
-			why = self.abandoned()
-			if why:
-				self.log(f'stopped: {why}; staging deleted')
+			stop_reason = self.abandoned()
+			if stop_reason:
+				self.log(f'stopped: {stop_reason}; staging deleted')
 				self.stop.set()
-				if dl:
-					dl.join(timeout=60)
+				if download_thread:
+					download_thread.join(timeout=60)
 				shutil.rmtree(self.job_dir, ignore_errors=True)
 				return 0
 			self.poll_app()
 			if self.state == ERROR:
+				# nothing can be checked: keep the error in the request's report until the Run ends
 				if self.run is not None:
 					self.write_status()
 					if self.finished is not None:
 						break
 				time.sleep(POLL_S)
 				continue
-			busy = False
+			checked_a_day = False
 			for d in self.days:
 				day = d.isoformat()
 				if day in self.processed:
@@ -651,40 +685,41 @@ class Verifier:
 					self.run_hook(day)
 					self.processed.add(day)
 					self.clean()
-					busy = True
+					checked_a_day = True
 				break                             # days are checked in order
 			if self.run is not None:
-				left = [d for d in self.days if d.isoformat() not in self.processed]
-				if not left and self.finished is not None:
+				days_left = [d for d in self.days if d.isoformat() not in self.processed]
+				if not days_left and self.finished is not None:
 					break
-				if not busy:
+				if not checked_a_day:
 					self.state = 'verifying' if any(self.day_state[d.isoformat()] in ('staged', 'verifying')
-					                                 for d in left) else 'acquiring'
+					                                 for d in days_left) else 'acquiring'
 			else:
 				self.state = 'acquiring (waiting for Run)'
 			self.write_status()
-			if not busy:
+			if not checked_a_day:
 				time.sleep(POLL_S)
 		self.stop.set()
-		if dl:
-			dl.join(timeout=60)
+		if download_thread:
+			download_thread.join(timeout=60)
 		self.clean(final=True)
 		with self.lock:
-			for st in self.events_status.values():
-				if st.get('state') in (WAITING, EXPORTED):
-					st['state'] = ERROR if self.state == ERROR else NOT_EXPORTED
+			for status in self.events_status.values():
+				if status.get('state') in (WAITING, EXPORTED):
+					status['state'] = ERROR if self.state == ERROR else NOT_EXPORTED
 			self.state = 'done' if self.state != ERROR else ERROR
-			t = self.totals
-			self.message = (f'{t["days_checked"]} day(s) checked: {t["csvs"]} CSV(s), {t["events_recomputed"]} '
-			                f'event(s) recomputed, {t["differing_events"]} differing')
+			totals = self.totals
+			self.message = (f'{totals["days_checked"]} day(s) checked: {totals["csvs"]} CSV(s), '
+			                f'{totals["events_recomputed"]} event(s) recomputed, '
+			                f'{totals["differing_events"]} differing')
 		self.log(f'done: {self.message}')
 		self.write_status()
 		shutil.rmtree(os.path.join(self.job_dir, 'work'), ignore_errors=True)
 		if os.path.isdir(self.kept_dir):           # evidence that could not go to the request's drive stays here
 			for name in os.listdir(self.job_dir):
 				if name != 'kept':
-					p = os.path.join(self.job_dir, name)
-					shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+					path = os.path.join(self.job_dir, name)
+					shutil.rmtree(path, ignore_errors=True) if os.path.isdir(path) else os.remove(path)
 		else:
 			shutil.rmtree(self.job_dir, ignore_errors=True)
 		return 0
@@ -692,25 +727,25 @@ class Verifier:
 
 def main(argv):
 	if len(argv) == 3 and argv[1] == 'run':
-		# The window starts this with stdout to DEVNULL, a file in the ANSI code page (cp1252 on an English
-		# Windows): a path with characters outside it (a CJK user name) made the first print raise and the verifier
-		# exit 1 with no report (app_only_tests, 2026-12-22). Such characters print as \uXXXX instead.
+		# The window starts this with stdout on DEVNULL, which Python opens in the ANSI code page (cp1252 on an
+		# English Windows). A path outside that code page (a CJK user name) would make print() raise, so such
+		# characters print as \uXXXX escapes instead.
 		for stream in (sys.stdout, sys.stderr):
 			if stream is not None and hasattr(stream, 'reconfigure'):
 				stream.reconfigure(errors='backslashreplace')
 		sys.path.insert(0, PROJECT)
 		try:
-			v = Verifier(argv[2])
+			verifier = Verifier(argv[2])
 		except Exception:
 			with open(os.path.join(argv[2], 'crash.txt'), 'w', encoding='utf-8') as fh:
 				fh.write(traceback.format_exc())
 			return 1
-		return v.run_safely()
+		return verifier.run_safely()
 	print(__doc__)
 	return 2
 
 
 if __name__ == '__main__':
 	import instance_lock
-	instance_lock.take_or_exit('PlasmaCoop verifier')   # the window's, when it started this; else its own
+	instance_lock.take_or_exit('PlasmaCoop verifier')   # the window's lock when the window started it, else its own
 	sys.exit(main(sys.argv))

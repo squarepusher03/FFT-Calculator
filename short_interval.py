@@ -12,6 +12,10 @@ matplotlib calls), so it runs on a ThreadPoolExecutor -- see that method's
 Phase 1/Phase 2 split. Drawing itself stays strictly single-threaded (main
 thread only), since matplotlib is not safe to call concurrently against a
 shared Figure/Axes.
+
+The event export (event_export.py) reuses this module's binning: _FftGrid, the
+fixed-size accumulator for one window, and _bin_fft_job, the process-pool
+worker that bins one file's FFTs into every window that file feeds.
 """
 
 from datetime import datetime, timedelta
@@ -51,50 +55,38 @@ except ImportError:
 	from src.spectro.data_intervals import write_request_manifest, merge_bursts, DataInterval
 	from src.spectro.specs import BinSpec, PowerScale, empty_fill_for
 
-# Cap on display columns for one (probe, interval) cell. ShortIntervalPlotter is
-# built for seconds-to-minutes spans; at native `step` resolution a long request
-# (e.g. a multi-day capability test) would build a mean_g/cnt_g grid of columns x
-# channels that blows past available memory long before matplotlib ever sees it.
-# Widening the display column (see _compute_binned) keeps the grid bounded — same
-# safeguard as spike_biggest_burst_fft.py's MAX_DISPLAY_COLS/effective_display_dt,
-# reused here since short_interval has no capping of its own. Short requests are
-# unaffected (the cap never binds at seconds-to-minutes scale).
+# Cap on display columns for one (probe, interval) cell. At native `step`
+# resolution a long request (days) would build a columns x channels grid too big
+# for memory, so the display column is widened until the grid fits under this
+# cap. Same safeguard as spike_biggest_burst_fft.py's MAX_DISPLAY_COLS. It never
+# binds at seconds-to-minutes scale.
 MAX_DISPLAY_COLS = 200_000
 
-# _bin_fft_dataframe accumulates its (time-bin, channel) histogram in row blocks
-# of this many FFT rows at a time. A single long good-data chunk (e.g. a ~10-min
-# burst at fine step / high lpf_lim streamed by plot_good_chunks) can be tens of
-# millions of rows per probe; binning the whole array at once briefly held ~1 GB
-# of per-row int64/bool temporaries and OOM'd. Counts are order-independent and
-# the per-bin power sums differ only at float64 rounding (block partials summed
-# in a different associativity -- ~1e-14 relative, invisible on the log-scale
-# color map), so the blocked pass is numerically identical to a single pass;
-# only peak memory changes. Exposed as a module constant so a test can shrink it
-# to prove that block-size invariance. The mean_g/cnt_g grid itself is bounded
-# by MAX_DISPLAY_COLS above; this bounds the transient per-row arrays instead.
+# _bin_fft_dataframe builds its (time-bin, channel) histogram this many FFT rows
+# at a time. One long good-data burst can be tens of millions of rows per probe,
+# and binning it in one pass needs ~1 GB of per-row temporaries. Counts are
+# exact either way; power sums differ from a single pass only by float64
+# rounding, which the log colour scale cannot show. Tests shrink it to check
+# that the block size does not change the result. MAX_DISPLAY_COLS bounds the
+# grid itself; this bounds the per-row arrays.
 FFT_BIN_BLOCK_ROWS = 2_000_000
 
-# Figure width (inches) for plot_good_chunks' per-qf-chunk images. The 5-inch
-# width every other path here uses is a PER-COLUMN width -- fine for the
-# multi-interval grid, where N intervals sit side by side and 5*N adds up to a
-# wide figure. A chunk image is always exactly one column (one contiguous burst)
-# by n_rows probes, so that same 5 produced a 5-wide x 4*n_rows-tall sliver:
-# with 4 probes, a 5x16 image where the time axis -- the axis a burst is
-# actually read along -- was the short one. Widened here only, so the grid and
-# separate-file paths keep their existing per-column sizing.
+# Figure width (inches) for plot_good_chunks' per-chunk images. The 5 inches the
+# other plots use is a per-column width, made for grids with several intervals
+# side by side. A chunk image has exactly one column (one burst) and one row per
+# probe, so at 5 inches the time axis -- the one a burst is read along -- would
+# be the short side.
 CHUNK_FIG_W = 16.0
 
 
 class _FftGrid:
 	"""Fixed-geometry (time-bin x channel) power accumulator for ONE cell.
 
-	Rows are folded in one FRAME at a time and each frame is released
-	immediately, so peak memory is one file's FFT rows plus the grid -- flat in
-	the width of the window. That is what lets a long window be drawn at all:
-	the alternative, holding every file's rows until the window is complete,
-	grows with the window and reached ~50M rows for a single probe on one long
-	quality-good burst (which is where it died, in the pd.concat that joined
-	them).
+	Rows are folded in one FRAME (one file's FFT rows) at a time and each frame
+	is released immediately, so peak memory is one file's FFT rows plus the
+	grid, whatever the width of the window. Holding every file's rows until the
+	window is complete would grow with the window: one long quality-good burst
+	is tens of millions of rows for a single probe.
 
 	Geometry is fixed at construction from (start, end, pad, lpf_lim,
 	num_bins, display_dt) rather than from the data, because an accumulator
@@ -114,11 +106,11 @@ class _FftGrid:
 		self.start = start
 		self.bins = bins
 		self.n_chan = n_chan
-		# The ceiling is no longer baked into the FFT pickles -- they hold the
-		# full spectrum up to Nyquist -- so it has to be applied here, on the way
-		# in. It cannot be left implicit: _channelize returns 0 for a frequency
-		# above the top bin edge, so an unmasked above-ceiling row would land in
-		# the LOWEST channel rather than being dropped, quietly inflating bin 0.
+		# The FFT pickles hold the full spectrum up to Nyquist, so the frequency
+		# ceiling is applied here, as rows come in. It must be: _channelize
+		# returns 0 for a frequency above the top bin edge, so an unmasked
+		# above-ceiling row would land in the lowest channel instead of being
+		# dropped.
 		self.lpf_lim = binning.lpf_lim
 
 		span_s = (end - start).total_seconds()
@@ -135,12 +127,12 @@ class _FftGrid:
 		self.display_dt = display_dt
 
 		# Colour-scale limits. Purely visual, so they are the caller's to pick;
-		# scale=None keeps the per-field defaults this pipeline has always used.
+		# scale=None uses the per-field defaults.
 		scale = scale if scale is not None else PowerScale.for_field(key)
 		self.vmi, self.vma = scale.as_tuple()
-		# What a cell with no FFT rows holds -- deliberately NOT self.vmi. The two
-		# were the same number while the floor was hardcoded, which quietly made a
-		# DISPLAY choice decide which CSV rows count as "no data". They stay apart.
+		# What a cell with no FFT rows holds. Kept apart from self.vmi so that a
+		# display choice (the colour scale) never decides which CSV cells count
+		# as no data.
 		self.empty_fill = empty_fill_for(key)
 		self.n_time = int(np.floor(span_s / display_dt + 1e-9)) + 1
 
@@ -163,24 +155,24 @@ class _FftGrid:
 		self.add_partial(self.partial(fdf))
 
 	def add_partial(self, part):
-		"""Fold one frame's partial (see partial) into the grid: the same += add has always done, so folding
-		partials in file order gives the grid add would have built, bit for bit."""
+		"""Fold one frame's partial (see partial) into the grid. Folding partials in file order gives exactly the
+		grid add() would build."""
 		if part is None:
 			return
-		lo, p_sum, p_cnt = part
+		first_col, power_sums, counts = part
 		if self.p_sum is None:
 			self.p_sum = np.zeros((self.n_time, self.n_chan), dtype=np.float64)
 			self.p_cnt = np.zeros((self.n_time, self.n_chan), dtype=np.int64)
-		hi = lo + p_sum.shape[0]
-		self.p_sum[lo:hi] += p_sum
-		self.p_cnt[lo:hi] += p_cnt
+		stop_col = first_col + power_sums.shape[0]
+		self.p_sum[first_col:stop_col] += power_sums
+		self.p_cnt[first_col:stop_col] += counts
 		self.saw_data = True
 
 	def partial(self, fdf):
-		"""One FFT frame's contribution to this grid, without touching it: (lo, p_sum, p_cnt), the per-cell power
-		sums and counts over the frame's own column span starting at column lo, or None when nothing lands.
-		The FFT pool workers return these instead of the frame (2026-11-23, Graham: "Get rid of the binning
-		scratch"): a file's spectra never leave its worker, only the cells they fall in."""
+		"""One FFT frame's contribution to this grid, without touching it: (first_col, power_sums, counts), the
+		per-cell power sums and counts over the frame's own column span starting at column first_col, or None
+		when nothing lands. The FFT pool workers return these instead of the frame, so a file's spectra never
+		leave its worker, only the cells they fall in."""
 		if fdf is None or fdf.empty:
 			return None
 		fdf = fdf[(fdf['time'] >= self.start_ns64) & (fdf['time'] <= self.end_ns64)
@@ -189,39 +181,40 @@ class _FftGrid:
 			return None
 
 		fdf = fdf.copy()
+		# The DC bin (0 Hz) is counted at 1 Hz, since log bins cannot hold 0.
 		fdf.loc[fdf['frequency'] == 0, 'frequency'] = 1
 
 		channel_map = {f: ShortIntervalPlotter._channelize(f, self.bins)
 		               for f in fdf['frequency'].unique()}
-		iy = fdf['frequency'].map(channel_map).values.astype(int)
+		channels = fdf['frequency'].map(channel_map).values.astype(int)
 
-		t_vals = (fdf['time'].values.astype('datetime64[ns]').astype(np.int64)
-		          - self.st_ns) / 1e9
-		ix = np.floor(t_vals / self.display_dt + 1e-9).astype(int)
+		seconds = (fdf['time'].values.astype('datetime64[ns]').astype(np.int64)
+		           - self.st_ns) / 1e9
+		columns = np.floor(seconds / self.display_dt + 1e-9).astype(int)
 
-		valid = (ix >= 0) & (ix < self.n_time) & (iy >= 0) & (iy < self.n_chan)
-		ixv, iyv = ix[valid], iy[valid]
-		if ixv.size == 0:
+		valid = (columns >= 0) & (columns < self.n_time) & (channels >= 0) & (channels < self.n_chan)
+		valid_columns, valid_channels = columns[valid], channels[valid]
+		if valid_columns.size == 0:
 			return None
-		pw = fdf['power'].values[valid]
+		power = fdf['power'].values[valid]
 
 		# Bincount only over this frame's column span; add_partial adds it into
-		# the grid slice -- the temporary never grows to the full window, only the
-		# grid does (same trick as spike_biggest_burst_fft.stream_probe_matrix).
-		lo, hi = int(ixv.min()), int(ixv.max())
-		w = hi - lo + 1
-		flat = (ixv - lo) * self.n_chan + iyv
-		return (lo,
-		        np.bincount(flat, weights=pw, minlength=w * self.n_chan).reshape(w, self.n_chan),
-		        np.bincount(flat, minlength=w * self.n_chan).reshape(w, self.n_chan))
+		# the grid slice, so the temporary never grows to the full window (same
+		# approach as spike_biggest_burst_fft.stream_probe_matrix).
+		first_col, last_col = int(valid_columns.min()), int(valid_columns.max())
+		n_cols = last_col - first_col + 1
+		flat_index = (valid_columns - first_col) * self.n_chan + valid_channels
+		return (first_col,
+		        np.bincount(flat_index, weights=power, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan),
+		        np.bincount(flat_index, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan))
 
 	def result(self):
 		"""The same 8-tuple _bin_fft_dataframe returns, or None if nothing landed."""
 		if not self.saw_data:
 			return None
 		mean_g = np.full((self.n_time, self.n_chan), self.empty_fill)
-		mask = self.p_cnt > 0
-		mean_g[mask] = self.p_sum[mask] / self.p_cnt[mask]
+		filled = self.p_cnt > 0
+		mean_g[filled] = self.p_sum[filled] / self.p_cnt[filled]
 		time_bins = np.arange(self.n_time + 1) * self.display_dt
 		ye = np.arange(self.n_chan + 1)
 		return (mean_g, time_bins, ye, self.bins, self.n_chan,
@@ -233,23 +226,24 @@ def _bin_fft_job(job):
 
 	job is (fft_job, targets): fft_job the tuple ffttest._plan_fft_jobs builds (the one _compute_fft_job takes),
 	targets [(target_id, (key, pad, start, end, binning, step)), ...]. The file's spectra are computed in memory by
-	the same _compute_file_ffts the pickles were written from, and each target gets _FftGrid.partial of them --
-	the cells the rows fall in, which the parent folds into that window's grid. Nothing is written to disk
-	(2026-11-23, Graham: "Get rid of the binning scratch"). Returns {target_id: partial} for the targets anything
-	landed in."""
+	_compute_file_ffts, and each target gets _FftGrid.partial of them -- the cells the rows fall in, which the
+	parent folds into that window's grid. Nothing is written to disk. Returns {target_id: partial} for the
+	targets anything landed in."""
 	fft_job, targets = job
-	file_args, key, inst, mode, fs, pad, n_expected, Df, step, _stream = fft_job
+	file_args, key, instrument, mode, sample_rate, pad, n_expected, Df, step, _stream = fft_job
+	# file_args[4] is the FFT pickle path, which this in-memory path never writes.
 	curr_path, next_path, file_time, next_file_time = file_args[:4]
 	prev_path, prev_file_time = file_args[5:7] if len(file_args) >= 7 else (None, None)
-	fdf = _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expected, Df, file_time,
-	                         next_file_time, step, prev_path=prev_path, prev_file_time=prev_file_time)
-	out = {}
-	for tid, (t_key, t_pad, start, end, binning, t_step) in targets:
-		bins, n_chan = ShortIntervalPlotter._analytic_log_bins(t_pad, binning.lpf_lim, binning.num_bins)
-		part = _FftGrid(t_key, t_pad, start, end, binning, t_step, bins, n_chan).partial(fdf)
-		if part is not None:
-			out[tid] = part
-	return out
+	spectra = _compute_file_ffts(curr_path, next_path, key, instrument, mode, sample_rate, pad, n_expected, Df,
+	                             file_time, next_file_time, step, prev_path=prev_path, prev_file_time=prev_file_time)
+	partials = {}
+	for target_id, (target_key, target_pad, start, end, binning, target_step) in targets:
+		bins, n_chan = ShortIntervalPlotter._analytic_log_bins(target_pad, binning.lpf_lim, binning.num_bins)
+		target_partial = _FftGrid(target_key, target_pad, start, end, binning, target_step,
+		                          bins, n_chan).partial(spectra)
+		if target_partial is not None:
+			partials[target_id] = target_partial
+	return partials
 
 
 class ShortIntervalPlotter:
@@ -263,10 +257,9 @@ class ShortIntervalPlotter:
 	def __init__(self, data_dir: str, pickle_root: str, manifest_dir: str = None):
 		self.data_dir    = data_dir
 		self.pickle_root = pickle_root
-		# None -> collect_fft_data/write_request_manifest fall back to
-		# pickle_root (see ffttest.py) -- pass data_paths.INTERVAL_MANIFEST
-		# explicitly (see main.py) to write manifests to their own directory
-		# instead of mixed in with the FFT/data pickle cache.
+		# None -> collect_fft_data/write_request_manifest write manifests under
+		# pickle_root. Pass data_paths.INTERVAL_MANIFEST (as main.py does) to keep
+		# them in their own folder, apart from the pickle cache.
 		self.manifest_dir = manifest_dir
 
 	# ------------------------------------------------------------------
@@ -309,7 +302,7 @@ class ShortIntervalPlotter:
 		"""
 		One saved file PER FIELD (not per interval). Within each field's figure,
 		every requested interval is its own chart laid out left to right, and
-		every probe is its own chart laid out top to bottom — see plot_intervals.
+		every probe is its own chart laid out top to bottom -- see plot_intervals.
 
 		intervals : list of (start, end) datetime pairs, in the order columns
 		            should appear left to right
@@ -370,10 +363,10 @@ class ShortIntervalPlotter:
 		n_rows = len(probes)
 		n_cols = len(intervals)
 
-		sig_char = key[0]
+		field = key[0]
 		units = (
 			r'\frac{\text{nT}^2}{\text{Hz}}'
-			if sig_char == 'B'
+			if field == 'B'
 			else r'\frac{\text{mV}^2}{\text{m}^2 \cdot \text{Hz}}'
 		)
 
@@ -407,11 +400,11 @@ class ShortIntervalPlotter:
 						ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = result
+				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
 				mappable = self._draw_onto(
 					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
-					key=key, pad=pad, start=start, display_dt=dd_used,
+					key=key, pad=pad, start=start, display_dt=display_dt_used,
 					is_top_row=False,  # column header is the date (set below), not the window size
 					is_bottom_row=(row == n_rows - 1),
 					is_left_col=(col == 0),
@@ -425,20 +418,19 @@ class ShortIntervalPlotter:
 				del mean_g, time_bins, ye, bins, result
 
 		fig.suptitle(
-			fr'$|{sig_char}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
+			fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
 			fr'({pad * 2:.3g} s window, $\Delta f = {int(1 / (pad * 2))}$ Hz)'
 		)
 
 		if last_mappable is not None:
 			cbar = fig.colorbar(last_mappable, ax=axes, location='right', shrink=0.9)
+			# Colour bar ticks are labelled with the power's log10 exponent.
 			cbar.formatter = FuncFormatter(lambda x, pos: f'{int(np.log10(x))}')
 
 		if save_dir is not None:
 			os.makedirs(save_dir, exist_ok=True)
-			# min/max over every interval's start AND end — not just the first/last
-			# request's start — so the filename reflects the true covered span even
-			# when columns aren't in chronological order (e.g. a long test window
-			# whose start predates an earlier-listed short spike).
+			# min/max over every interval's start AND end, so the filename covers
+			# the true span even when columns are not in chronological order.
 			span_start = min(iv[0] for iv in intervals)
 			span_end   = max(iv[1] for iv in intervals)
 			fname = (
@@ -475,61 +467,49 @@ class ShortIntervalPlotter:
 	):
 		"""
 		STREAMED pipeline: draw the same columns-are-intervals/rows-are-probes
-		grid plot_intervals draws, but from FFT data already computed THIS
-		runtime -- e.g. a caller that just called ffttest.prewarm() and has
+		grid plot_intervals draws, but from FFT data already computed in this
+		process -- e.g. a caller that just called ffttest.prewarm() and has
 		its {(key, probe): dataframe} return value in hand.
 
-		This is NOT for reading pickles from a prior run -- that's
-		plot_intervals/_compute_binned's job (collect_fft_data). For 'stream'
-		columns (the default) this method does no file I/O at all: no
-		find_cdf_files, no ensure_data_pickle, no collect_fft_data call
-		anywhere in it.
+		Reading pickles from an earlier run is plot_intervals/_compute_binned's
+		job (collect_fft_data). For 'stream' columns (the default) this method
+		does no file I/O at all.
 
 		fft_by_probe: {probe: dataframe}, already the correct field's data --
-		caller picks the right sub-dict out of prewarm's {(key, probe): df}
-		return value first, e.g. `{p: fft_data[(sig_key, p)] for p in probes}`.
-		Each dataframe may span more than one interval's window --
-		_bin_fft_dataframe does its own final time-filter per cell, so which
-		order things were computed in doesn't matter, only the real
-		timestamps in the data.
+		the caller picks it out of prewarm's {(key, probe): df} return value,
+		e.g. `{p: fft_data[(sig_key, p)] for p in probes}`. Each dataframe may
+		span more than one interval's window: _bin_fft_dataframe filters each
+		cell to its own time range, so only the timestamps in the data matter.
 
 		intervals: list of (start, end) or (start, end, 'full') triples.
 		Plain (start, end) (or an explicit 'stream' third element) draws that
-		column from fft_by_probe, same as before -- built for narrow,
-		already-streamed-back windows (e.g. a spike search's WINDOW_S-second
-		result). (start, end, 'full') instead draws the column via
-		_stream_binned, which reads per-file FFT pickles straight off disk
-		(single process, no pool -- see _stream_binned) and bins as it goes
-		-- the only path in this class safe for a WIDE span (hours to
-		months): fft_by_probe / _bin_fft_dataframe both
-		require the whole span's FFT rows materialized in memory first, which
-		is fine at WINDOW_S scale but is exactly what reproduced the
-		MemoryError documented in plot_biggest_spikes.py for anything wider.
-		'full' columns ignore fft_by_probe entirely and read from the
-		on-disk pickle cache instead (download=False -- callers wide enough
-		to need this have already run their own prewarm pass).
+		column from fft_by_probe -- built for narrow windows such as a spike
+		search's WINDOW_S-second result. (start, end, 'full') instead draws the
+		column via _stream_binned, which reads per-file FFT pickles off disk
+		and bins as it goes. That is the only path in this class safe for a
+		wide span (hours to months): fft_by_probe and _bin_fft_dataframe need
+		the whole span's FFT rows in memory first, which runs out of memory
+		for anything much wider than WINDOW_S. 'full' columns ignore
+		fft_by_probe and read the on-disk pickle cache (download=False --
+		callers that wide have already run their own prewarm pass).
 
 		fce_by_col_probe: optional {(col_index, probe): (times_ns, fce_hz)}
 		-- f_ce (electron cyclotron frequency) curve data, one entry per
-		drawn column/probe cell, already time-scoped to that column's own
+		drawn column/probe cell, already scoped to that column's own
 		[start, end] (see fce.collect_fce). This method does no FGM I/O of
-		its own -- same separation of concerns as fft_by_probe -- the
-		caller (e.g. plot_biggest_spikes.py) fetches it, after its own
-		download pass has completed, and hands it in here. col_index is the
-		index into `intervals`, REGARDLESS of separate_files -- see below.
+		its own: the caller (e.g. plot_biggest_spikes.py) fetches it after
+		its download pass and hands it in here. col_index is the index into
+		`intervals`, whatever separate_files is -- see below.
 
-		separate_files: False (default) preserves the original contract --
-		one combined figure (rows = probes, columns = every interval) saved
-		to (or shown as) a single file, and this method returns that one
-		path (or None if save_dir is None). True instead saves ONE file PER
-		INTERVAL (rows = probes, single column), named from that interval's
-		own [start, end] rather than the combined span, and this method
-		returns a LIST of paths (one per interval, in `intervals` order,
-		save_dir is None -> shows each figure instead and still returns a
-		list, of None per interval). fce_by_col_probe keys are unaffected by
-		this -- col_index is always the interval's index into `intervals`,
-		never reset per output file, so the same fce data caller built for
-		combined mode works unchanged in separate mode.
+		separate_files: False (default) -- one combined figure (rows =
+		probes, columns = every interval) saved to (or shown as) a single
+		file, and this method returns that one path (or None if save_dir is
+		None). True instead saves ONE file PER INTERVAL (rows = probes,
+		single column), named from that interval's own [start, end], and
+		returns a LIST of paths (one per interval, in `intervals` order;
+		with save_dir None each figure is shown and the list holds None per
+		interval). col_index in fce_by_col_probe is never reset per output
+		file, so the same f_ce data works in both modes.
 
 		Intervals on which EVERY probe came back empty are dropped before
 		drawing: no panel, no file, and no entry in the returned list (so a
@@ -537,35 +517,29 @@ class ShortIntervalPlotter:
 		or an empty list). An all-'No data' figure is noise, and no CSV was
 		written for it either.
 
-		export_csv_dir: optional. When given, this is THIS RUN's batch folder,
-		and each drawn interval gets its OWN subfolder under
+		export_csv_dir: optional. When given, this is this run's batch folder,
+		and each drawn interval gets its own subfolder under
 		export_csv_dir/csv/{key}/{start}-{end}/, holding one power CSV per
 		calendar day per probe ('fft_{key}_{YYYYMMDD}_MMS{probe}.csv'). Per
-		request so a run's intervals never share a directory, and per day so a
-		wide 'full' column spanning weeks doesn't collapse into one unopenable
-		file -- the same layout plot_good_chunks writes, so every CSV in a run
-		is addressed the same way regardless of which path produced it. An
-		interval crossing midnight is split at the boundary with no row
-		dropped or duplicated (see fft_excel_export.split_rows_by_day). The
-		per-field 'csv/{key}' level keeps |B| and |E| separate; the caller owns
-		the per-run batch identity (a fresh folder each run -- see
-		plot_biggest_spikes.make_batch_run_dir), so CSVs from different runs
-		never mix. None (default) writes no CSVs.
+		request so a run's intervals never share a folder, and per day so a
+		'full' column spanning weeks does not become one unopenable file;
+		plot_good_chunks writes the same layout. An interval crossing
+		midnight is split at the boundary with no row dropped or duplicated
+		(see fft_excel_export.split_rows_by_day). The 'csv/{key}' level keeps
+		|B| and |E| apart; the caller makes a fresh batch folder per run (see
+		plot_biggest_spikes.make_batch_run_dir), so runs never mix. None
+		(default) writes no CSVs.
 
-		bins_readme_dir: optional. When given, ALSO writes ONE bin-index ->
-		frequency-range README for this call (not per cell) -- reuses
-		fft_excel_export.write_bins_readme, same file this project already
-		writes from spike_biggest_burst_fft.py, so both scripts' outputs are
-		documented the same way. Taken from the FIRST cell this call
-		successfully computes; if NO cell had data, the edges are derived from
-		(pad, lpf_lim, num_bins) instead of skipping the file, since the
-		binning is fully determined by config either way. Bins are already
-		built analytically for 'full' columns (_stream_binned) and match
-		across probes/intervals under a normal uniform-PAD/lpf_lim/NUM_BINS
-		run, so one snapshot per call is documentation, not per-cell
-		duplication. Named from the call's overall span (min/max across
-		`intervals`), matching the combined PNG's own filename convention.
-		None (default) writes nothing.
+		bins_readme_dir: optional. When given, also writes ONE bin-index ->
+		frequency-range README for this call (not per cell), with
+		fft_excel_export.write_bins_readme, the same file
+		spike_biggest_burst_fft.py writes. The bins come from the first cell
+		that has data, in `intervals`/`probes` order; if no cell has data
+		they are derived from (pad, lpf_lim, num_bins), which fully determine
+		them anyway. One README per call is enough because every cell of a
+		call shares pad, lpf_lim and num_bins. Named from the call's overall
+		span (min/max across `intervals`), like the combined PNG. None
+		(default) writes nothing.
 
 		csv_layout: 'wide' (default) or 'tall' (~3x faster to_csv on a long
 		window -- see fft_excel_export._probe_dataframe). Only matters when
@@ -585,14 +559,14 @@ class ShortIntervalPlotter:
 		probes = probes if probes is not None else [1]
 		n_rows = len(probes)
 
-		sig_char = key[0]
+		field = key[0]
 		units = (
 			r'\frac{\text{nT}^2}{\text{Hz}}'
-			if sig_char == 'B'
+			if field == 'B'
 			else r'\frac{\text{mV}^2}{\text{m}^2 \cdot \text{Hz}}'
 		)
 		title = (
-			fr'$|{sig_char}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
+			fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
 			fr'({pad * 2:.3g} s window, $\Delta f = {int(1 / (pad * 2))}$ Hz)'
 		)
 
@@ -601,11 +575,10 @@ class ShortIntervalPlotter:
 		span_start = min(iv[0] for iv in intervals)
 		span_end   = max(iv[1] for iv in intervals)
 
-		# export_csv_dir is THIS RUN's batch folder -- the caller owns the
-		# per-run identity so re-running never overwrites a prior batch (see
-		# plot_biggest_spikes.make_batch_run_dir). Every field gets its own
+		# export_csv_dir is this run's batch folder, made fresh by the caller
+		# (see plot_biggest_spikes.make_batch_run_dir). Each field gets its own
 		# subfolder so |B| and |E| CSVs never mix:
-		#   <batch>/csv/<field>/fft_<field>_<start>-<end>_MMS<probe>.csv
+		#   <batch>/csv/<field>/<start>-<end>/fft_<field>_<YYYYMMDD>_MMS<probe>.csv
 		batch_csv_dir = None
 		if export_csv_dir is not None:
 			batch_csv_dir = os.path.join(export_csv_dir, 'csv', key)
@@ -614,18 +587,14 @@ class ShortIntervalPlotter:
 		if bins_readme_dir is not None:
 			os.makedirs(bins_readme_dir, exist_ok=True)
 
-		# 'full' cells fall through to _stream_binned, which does its own
-		# raw-pickle / FFT-pickle check-then-act writes (ensure_data_pickle,
-		# get_or_compute_fft in ffttest.py) -- UNLOCKED by design elsewhere
-		# in this project (see ffttest.prewarm's own docstring: two workers
-		# racing to first-write the same not-yet-cached file is exactly the
-		# hazard prewarm's file-level dedup exists to avoid). Normal callers
-		# of this method prewarm the whole span first, so in practice these
-		# are cache-hit reads -- but nothing here enforces that, so 'full'
-		# cells are serialized against each other with one lock rather than
-		# trusting caller discipline. 'stream' cells never touch disk (pure
-		# fft_by_probe slicing) and are unaffected -- they run fully parallel.
-		_full_mode_io_lock = threading.Lock()
+		# 'full' cells go through _stream_binned, whose get_or_compute_fft
+		# writes an FFT pickle when one is missing, with no lock of its own: two
+		# writers racing on one pickle is the hazard ffttest.prewarm's per-file
+		# dedup avoids. Callers normally prewarm the whole span first, so these
+		# are cache reads, but nothing here enforces that, so 'full' cells take
+		# one lock in turn. 'stream' cells never touch disk and run fully
+		# parallel.
+		full_mode_io_lock = threading.Lock()
 
 		def _compute_cell(col, interval, probe):
 			"""Compute one (interval, probe) cell's binned result and, if
@@ -635,9 +604,9 @@ class ShortIntervalPlotter:
 			the same 8-tuple _stream_binned/_bin_fft_dataframe return, or
 			None if there's no data for this cell."""
 			start, end = interval[0], interval[1]
-			col_mode = interval[2] if len(interval) > 2 else 'stream'
-			if col_mode == 'full':
-				with _full_mode_io_lock:
+			column_mode = interval[2] if len(interval) > 2 else 'stream'
+			if column_mode == 'full':
+				with full_mode_io_lock:
 					result = self._stream_binned(
 						key=key, pad=pad, start=start, end=end,
 						binning=BinSpec(lpf_lim=lpf_lim, num_bins=num_bins,
@@ -646,30 +615,31 @@ class ShortIntervalPlotter:
 						download=False,
 					)
 			else:
-				fdf = fft_by_probe.get(probe)
-				if fdf is None:
-					fdf = empty_fft
+				probe_spectra = fft_by_probe.get(probe)
+				if probe_spectra is None:
+					probe_spectra = empty_fft
 				result = self._bin_fft_dataframe(
-					fdf, key, pad, start, end,
+					probe_spectra, key, pad, start, end,
 					BinSpec(lpf_lim=lpf_lim, num_bins=num_bins, display_dt=display_dt), step)
 
 			if result is None or batch_csv_dir is None:
 				return result
 
-			mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = result
+			mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
 			from fft_excel_export import split_rows_by_day, export_day_to_csv
 			# This request gets its own folder, and within it one file per
-			# calendar day -- same layout the chunks path writes, so every CSV
-			# in a run is addressed the same way regardless of which path
-			# produced it. A 'full' column spanning a week is exactly as prone
-			# to unopenable single-file blowup as a chunks request is.
+			# calendar day -- the layout plot_good_chunks writes, so a 'full'
+			# column spanning weeks does not become one unopenable file.
 			request_dir = os.path.join(
 				batch_csv_dir, f'{start:%Y%m%dT%H%M%S}-{end:%Y%m%dT%H%M%S}')
-			p_cnt = (mean_g != vmi).astype(int)
-			for day, offsets, mean_block, cnt_block in split_rows_by_day(
-					start, time_bins, mean_g, p_cnt):
+			# 1 where a cell has data. With the default colour scale, vmi equals
+			# the fill an empty cell holds (specs.EMPTY_FILL), so this marks
+			# exactly the cells that had FFT rows.
+			has_data = (mean_g != vmi).astype(int)
+			for day, offsets, mean_block, count_block in split_rows_by_day(
+					start, time_bins, mean_g, has_data):
 				csv_path = export_day_to_csv(
-					request_dir, key, probe, day, offsets, mean_block, cnt_block,
+					request_dir, key, probe, day, offsets, mean_block, count_block,
 					n_chan, layout=csv_layout)
 				print(f'[CSV export] wrote {csv_path}', flush=True)
 			return result
@@ -695,31 +665,27 @@ class ShortIntervalPlotter:
 					ax.set_ylabel(f'MMS{probe}')
 				return None
 
-			mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = result
-			fce = fce_by_col_probe.get((col, probe)) if fce_by_col_probe else None
+			mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+			fce_curve = fce_by_col_probe.get((col, probe)) if fce_by_col_probe else None
 			mappable = self._draw_onto(
 				ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
 				bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
-				key=key, pad=pad, start=start, display_dt=dd_used,
+				key=key, pad=pad, start=start, display_dt=display_dt_used,
 				is_top_row=False,
 				is_bottom_row=is_bottom_row,
 				is_left_col=is_left_col,
 				probe=probe,
-				fce=fce,
+				fce=fce_curve,
 			)
 			return mappable
 
 		# Phase 1 (parallel): compute every (interval, probe) cell's binned
-		# result and export its CSV. Each cell is independent (see
-		# _compute_cell's own docstring for the one shared resource, the
-		# 'full'-mode disk-write lock), so the real per-cell cost -- FFT
-		# binning plus a to_csv call, which is the "takes a long time" part
-		# for a wide CSV on a long 'full' column -- is spread across
-		# max_workers threads instead of running strictly one cell at a
-		# time. numpy/pandas and file I/O release the GIL for most of this
-		# work, so this is a real wall-clock win despite still being one
-		# process.
-		cell_specs = [
+		# result and export its CSV. Each cell is independent (the one shared
+		# resource is the 'full'-mode disk lock), so the per-cell cost -- FFT
+		# binning plus to_csv, the slow part for a long 'full' column -- is
+		# spread across max_workers threads. numpy/pandas and file I/O release
+		# the GIL for most of this work, so threads give a real speed-up.
+		cells = [
 			(col, interval, probe)
 			for col, interval in enumerate(intervals)
 			for probe in probes
@@ -727,52 +693,47 @@ class ShortIntervalPlotter:
 		with ThreadPoolExecutor(max_workers=max_workers) as pool:
 			futures = {
 				(col, probe): pool.submit(_compute_cell, col, interval, probe)
-				for col, interval, probe in cell_specs
+				for col, interval, probe in cells
 			}
-			cell_results = {key_: fut.result() for key_, fut in futures.items()}
+			cell_results = {cell_key: future.result() for cell_key, future in futures.items()}
 
-		# bins_readme_dir: written ONCE, from the first cell that actually
-		# computed data in `intervals`/`probes` order -- the same "first
-		# successfully computed" contract this method's docstring promises,
-		# resolved here (after Phase 1, not inside a worker) so which thread
-		# happens to finish first can never change which cell's bins get
-		# documented.
+		# bins_readme_dir: written once, from the first cell with data in
+		# `intervals`/`probes` order. Chosen here, after Phase 1, so the order
+		# the threads finish in cannot change which cell's bins are documented.
 		if bins_readme_dir is not None:
 			first_result = None
 			for col, _interval in enumerate(intervals):
 				for probe in probes:
-					r = cell_results.get((col, probe))
-					if r is not None:
-						first_result = r
+					cell_result = cell_results.get((col, probe))
+					if cell_result is not None:
+						first_result = cell_result
 						break
 				if first_result is not None:
 					break
-			# No cell had data -> bins/n_chan/dd_used stay None and
-			# _write_bins_readme_for derives them from config instead of
-			# skipping the file. That skip is what left a run with a B README
-			# and no E README whenever E had no good data overlapping the
-			# B-selected spike window: the binning was fully known either way.
-			bins = n_chan = dd_used = None
+			# No cell had data -> bins/n_chan/display_dt_used stay None and
+			# _write_bins_readme_for derives them from the settings, so every
+			# field gets its README even when it has no data in the window.
+			bins = n_chan = display_dt_used = None
 			if first_result is not None:
-				_, _, _, bins, n_chan, _, _, dd_used = first_result
+				_, _, _, bins, n_chan, _, _, display_dt_used = first_result
 			self._write_bins_readme_for(
 				bins_readme_dir, key=key, pad=pad, lpf_lim=lpf_lim,
 				num_bins=num_bins, span_start=span_start, span_end=span_end,
-				bins=bins, n_chan=n_chan, display_dt=dd_used, step=step,
+				bins=bins, n_chan=n_chan, display_dt=display_dt_used, step=step,
 			)
 
 		# Intervals where EVERY probe came back empty are dropped before any
 		# drawing: an all-'No data' panel is noise, not a result, and it has no
 		# CSV behind it either. Kept as (original_col, interval) pairs because
 		# `col` is the key into fce_by_col_probe and cell_results -- renumbering
-		# would silently re-pair columns with the wrong f_ce overlay.
+		# would pair columns with the wrong f_ce overlay.
 		drawable = [
 			(col, interval) for col, interval in enumerate(intervals)
 			if any(cell_results.get((col, probe)) is not None for probe in probes)
 		]
-		skipped = len(intervals) - len(drawable)
-		if skipped:
-			print(f'[{key}] skipping {skipped} interval(s) with no data on any probe', flush=True)
+		n_skipped = len(intervals) - len(drawable)
+		if n_skipped:
+			print(f'[{key}] skipping {n_skipped} interval(s) with no data on any probe', flush=True)
 		if not drawable:
 			return [] if separate_files else None
 
@@ -892,26 +853,24 @@ class ShortIntervalPlotter:
 
 		This READS the FFT pickles the producer already wrote, one file at a
 		time, via _bin_fft_files -- it does not receive the rows in memory. A
-		single long quality-good burst is far too large to hold: one probe
-		reached ~50M rows, and the parent died concatenating them. Paths cost
-		nothing to pass and the accumulator folds each file in and drops it, so
-		memory is flat in burst length. Styling still goes through the shared
-		_draw_onto, so a per-chunk image looks identical to every other
-		spectrogram in this module; nothing about the look is redefined here.
-		Because the stream overlaps FFT compute with drawing
-		(stream_good_chunk_ffts keeps a ProcessPool warming later files while
-		this draws the current chunk), each savefig runs while the next chunk's
-		FFTs are already being computed -- the whole point of the streamed path
-		over the old compute-all-then-draw-all two-phase wait.
+		single long quality-good burst is far too large to hold (tens of
+		millions of rows for one probe). Paths cost nothing to pass and the
+		accumulator folds each file in and drops it, so memory is flat in burst
+		length. Styling goes through the shared _draw_onto, so a per-chunk
+		image looks like every other spectrogram in this module. The stream
+		overlaps FFT compute with drawing (stream_good_chunk_ffts keeps a
+		process pool computing later files while this draws the current
+		chunk), so each savefig runs while the next chunk's FFTs are being
+		computed.
 
 		A chunk on which EVERY probe binned to nothing is skipped entirely --
 		no figure, no file, no entry in the returned list. An all-'No data'
 		image is noise, and there is no CSV behind it either.
 
 		save_dir given -> one PNG per drawn chunk under a per-date subfolder,
-		save_dir/<YYYYMMDD>/{key}_{start}_{end}.png (grouped by the chunk's own
-		start date), and returns the list of saved paths. save_dir None -> shows
-		each and returns [None, ...].
+		save_dir/<YYYY-MM-DD>/{key}_{start}_{end}.png (grouped by the chunk's
+		own start date), and returns the list of saved paths. save_dir None ->
+		shows each and returns [None, ...].
 
 		export_csv_dir given -> ALSO writes this request's power CSVs there, ONE
 		FILE PER CALENDAR DAY PER PROBE (fft_{key}_{YYYYMMDD}_MMS{probe}.csv).
@@ -928,8 +887,8 @@ class ShortIntervalPlotter:
 		max_power/min_power summary. That is safe precisely because
 		stream_good_chunk_ffts yields in strictly ascending chunk_start order:
 		once a chunk from a later day arrives, no earlier day can gain rows.
-		Buffering is cheap -- empty time slots are dropped, so a day holds only
-		the minutes that actually recorded burst data, not 24h of grid.
+		Buffering is cheap: each chunk's grid spans only its own burst, so a day
+		holds only the minutes that recorded burst data, not 24 h of grid.
 
 		bins_readme_dir given -> writes this request's bin-index -> frequency
 		map alongside, so the CSVs' bin_N columns are interpretable. Derived
@@ -943,14 +902,14 @@ class ShortIntervalPlotter:
 		probes = probes if probes is not None else [1]
 		n_rows = len(probes)
 
-		sig_char = key[0]
+		field = key[0]
 		units = (
 			r'\frac{\text{nT}^2}{\text{Hz}}'
-			if sig_char == 'B'
+			if field == 'B'
 			else r'\frac{\text{mV}^2}{\text{m}^2 \cdot \text{Hz}}'
 		)
 		title = (
-			fr'$|{sig_char}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
+			fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
 			fr'({pad * 2:.3g} s window, $\Delta f = {int(1 / (pad * 2))}$ Hz)'
 		)
 
@@ -961,8 +920,8 @@ class ShortIntervalPlotter:
 
 		# Per-(day, probe) row buffers awaiting flush, plus the newest day the
 		# stream has reached. See the docstring for why buffer-then-flush is
-		# both safe (strictly ascending stream) and cheap (empty slots dropped).
-		day_buf = {}          # (day_midnight, probe) -> [(offsets_s, mean, cnt)]
+		# both safe (strictly ascending stream) and cheap.
+		day_rows = {}         # (day_midnight, probe) -> [(offsets_s, mean, cnt)]
 		day_n_chan = {}       # (day_midnight, probe) -> n_chan for that buffer
 		newest_day = None
 
@@ -972,23 +931,23 @@ class ShortIntervalPlotter:
 			if export_csv_dir is None:
 				return
 			from fft_excel_export import export_day_to_csv
-			for dkey in sorted([k for k in day_buf if before_day is None or k[0] < before_day]):
-				blocks = day_buf.pop(dkey)
-				day, probe = dkey
-				n_chan_d = day_n_chan.pop(dkey)
-				offsets = np.concatenate([b[0] for b in blocks])
-				mean_b  = np.vstack([b[1] for b in blocks])
-				cnt_b   = np.vstack([b[2] for b in blocks])
+			for day_key in sorted([k for k in day_rows if before_day is None or k[0] < before_day]):
+				blocks = day_rows.pop(day_key)
+				day, probe = day_key
+				n_channels = day_n_chan.pop(day_key)
+				offsets = np.concatenate([block[0] for block in blocks])
+				means   = np.vstack([block[1] for block in blocks])
+				counts  = np.vstack([block[2] for block in blocks])
 				# Chunks arrive in ascending order, but a day can still collect
 				# blocks from several of them -- sort so the file's rows read
 				# in time order regardless.
 				order = np.argsort(offsets, kind='stable')
-				path = export_day_to_csv(
+				csv_path = export_day_to_csv(
 					export_csv_dir, key, probe, day,
-					offsets[order], mean_b[order], cnt_b[order], n_chan_d,
+					offsets[order], means[order], counts[order], n_channels,
 					layout=csv_layout,
 				)
-				print(f'[CSV export] wrote {path}', flush=True)
+				print(f'[CSV export] wrote {csv_path}', flush=True)
 
 		results = []
 		for chunk_start, chunk_end, probe_paths, _n_files in chunk_stream:
@@ -1002,17 +961,17 @@ class ShortIntervalPlotter:
 				figsize=(CHUNK_FIG_W, 4.0 * n_rows),
 				squeeze=False, constrained_layout=True,
 			)
-			xspan = (chunk_end - chunk_start).total_seconds()
+			chunk_span_s = (chunk_end - chunk_start).total_seconds()
 
 			last_mappable = None
 			for row, probe in enumerate(probes):
 				ax = axes[row][0]
-				paths = probe_paths.get(probe)
+				fft_paths = probe_paths.get(probe)
 				result = (
-					self._bin_fft_files(paths, key, pad, chunk_start, chunk_end,
+					self._bin_fft_files(fft_paths, key, pad, chunk_start, chunk_end,
 					                    BinSpec(lpf_lim=lpf_lim, num_bins=num_bins,
 					                            display_dt=display_dt), step)
-					if paths else None
+					if fft_paths else None
 				)
 				if result is None:
 					ax.text(
@@ -1024,40 +983,39 @@ class ShortIntervalPlotter:
 					ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = result
+				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
 
-				# Buffer this probe's rows into their calendar days. p_cnt is
-				# reconstructed as (mean_g != vmi) -- vmi is the floor the
-				# binner fills every empty cell with, so this is exact, not an
-				# approximation (the same reconstruction export_cell_to_csv
-				# relies on).
+				# Buffer this probe's rows into their calendar days. has_data is
+				# 1 where a cell has data: with the default colour scale, vmi
+				# equals the fill an empty cell holds (specs.EMPTY_FILL), so
+				# (mean_g != vmi) marks exactly the cells that had FFT rows.
 				if export_csv_dir is not None:
 					from fft_excel_export import split_rows_by_day
-					p_cnt = (mean_g != vmi).astype(int)
-					for day, offsets, mean_block, cnt_block in split_rows_by_day(
-							chunk_start, time_bins, mean_g, p_cnt):
-						dkey = (day, probe)
-						day_buf.setdefault(dkey, []).append((offsets, mean_block, cnt_block))
-						day_n_chan[dkey] = n_chan
+					has_data = (mean_g != vmi).astype(int)
+					for day, offsets, mean_block, count_block in split_rows_by_day(
+							chunk_start, time_bins, mean_g, has_data):
+						day_key = (day, probe)
+						day_rows.setdefault(day_key, []).append((offsets, mean_block, count_block))
+						day_n_chan[day_key] = n_chan
 						if newest_day is None or day > newest_day:
 							newest_day = day
 
 				mappable = self._draw_onto(
 					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
-					key=key, pad=pad, start=chunk_start, display_dt=dd_used,
+					key=key, pad=pad, start=chunk_start, display_dt=display_dt_used,
 					is_top_row=False,
 					is_bottom_row=(row == n_rows - 1),
 					is_left_col=True,
 					probe=probe,
 				)
-				# Pin every row to the chunk's shared [0, xspan] window so the
-				# per-probe start offsets stay visible and comparable (a probe
+				# Pin every row to the chunk's shared [0, chunk_span_s] window so
+				# the per-probe start offsets stay visible and comparable (a probe
 				# whose good data begins later sits further right). _draw_onto
 				# sets ylim, not xlim; pcolormesh alone would autoscale x to each
-				# row's own data extent and silently hide that offset.
-				if xspan > 0:
-					ax.set_xlim(0, xspan)
+				# row's own data extent and hide that offset.
+				if chunk_span_s > 0:
+					ax.set_xlim(0, chunk_span_s)
 				last_mappable = mappable
 
 			# last_mappable stays None only when NO probe produced a drawable
@@ -1148,10 +1106,10 @@ class ShortIntervalPlotter:
 		if (pad is None) == (df is None):
 			raise ValueError("Exactly one of `pad` or `df` must be provided.")
 
-		def _as_list(x):
-			if isinstance(x, (list, tuple, np.ndarray)):
-				return list(x)
-			return [x]
+		def _as_list(value):
+			if isinstance(value, (list, tuple, np.ndarray)):
+				return list(value)
+			return [value]
 
 		if pad is not None:
 			pads = [float(p) for p in _as_list(pad)]
@@ -1171,22 +1129,22 @@ class ShortIntervalPlotter:
 		if display_dt is None:
 			display_dts = [None] * n_cols
 		else:
-			dds = _as_list(display_dt)
-			if len(dds) == 1:
-				display_dts = dds * n_cols
-			elif len(dds) != n_cols:
-				raise ValueError(f"display_dt length {len(dds)} must match pad/df length {n_cols}.")
+			given_display_dts = _as_list(display_dt)
+			if len(given_display_dts) == 1:
+				display_dts = given_display_dts * n_cols
+			elif len(given_display_dts) != n_cols:
+				raise ValueError(f"display_dt length {len(given_display_dts)} must match pad/df length {n_cols}.")
 			else:
-				display_dts = dds
+				display_dts = given_display_dts
 
 		if download:
 			self._acquire(key, probes, [(start, end)])
 		n_rows = len(probes)
 
-		sig_char = key[0]
+		field = key[0]
 		units = (
 			r'\frac{\text{nT}^2}{\text{Hz}}'
-			if sig_char == 'B'
+			if field == 'B'
 			else r'\frac{\text{mV}^2}{\text{m}^2 \cdot \text{Hz}}'
 		)
 
@@ -1197,13 +1155,13 @@ class ShortIntervalPlotter:
 		)
 
 		last_mappable = None
-		for col, (p, s, dd) in enumerate(zip(pads, steps, display_dts)):
+		for col, (col_pad, col_step, col_display_dt) in enumerate(zip(pads, steps, display_dts)):
 			for row, probe in enumerate(probes):
 				ax = axes[row][col]
 				result = self._compute_binned(
-					key=key, pad=p, start=start, end=end,
-					binning=BinSpec(lpf_lim=lpf_lim, num_bins=num_bins, display_dt=dd),
-					step=s, probe=probe,
+					key=key, pad=col_pad, start=start, end=end,
+					binning=BinSpec(lpf_lim=lpf_lim, num_bins=num_bins, display_dt=col_display_dt),
+					step=col_step, probe=probe,
 					download=False,       # acquired above, or by the caller
 				)
 				if result is None:
@@ -1214,16 +1172,16 @@ class ShortIntervalPlotter:
 					ax.set_xticks([])
 					ax.set_yticks([])
 					if row == 0:
-						ax.set_title(fr'$\Delta f = {int(1 / (p * 2))}$ Hz')
+						ax.set_title(fr'$\Delta f = {int(1 / (col_pad * 2))}$ Hz')
 					if col == 0:
 						ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = result
+				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
 				mappable = self._draw_onto(
 					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
-					key=key, pad=p, start=start, display_dt=dd_used,
+					key=key, pad=col_pad, start=start, display_dt=display_dt_used,
 					is_top_row=(row == 0),
 					is_bottom_row=(row == n_rows - 1),
 					is_left_col=(col == 0),
@@ -1234,7 +1192,7 @@ class ShortIntervalPlotter:
 				# Free the big binned array ref held locally (matplotlib keeps its own copy inside pcolormesh)
 				del mean_g, time_bins, ye, bins, result
 
-		fig.suptitle(fr'$|{sig_char}|$ vs. Frequency vs. Time  $\left[{units}\right]$')
+		fig.suptitle(fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$')
 
 		if last_mappable is not None:
 			cbar = fig.colorbar(last_mappable, ax=axes, location='right', shrink=0.9)
@@ -1270,7 +1228,18 @@ class ShortIntervalPlotter:
 		Bin an already-computed FFT DataFrame (columns time/frequency/power)
 		into a display-ready channel/time grid for one (probe, pad) cell.
 		Returns (mean_g, time_bins, ye, bins, n_chan, vmi, vma,
-		display_dt_used), or None if no rows fall in [start, end].
+		display_dt_used), or None if no rows fall in [start, end]:
+
+			mean_g           (n_time, n_chan) mean power per cell; empty cells
+			                 hold specs.EMPTY_FILL for the field
+			time_bins        n_time + 1 column edges, seconds since start
+			ye               n_chan + 1 row edges: channel numbers 0..n_chan
+			bins             upper frequency edge (Hz) of each channel
+			n_chan           number of log-frequency channels
+			vmi, vma         colour-scale limits
+			display_dt_used  column width in seconds, after the widening below
+
+		Every other binning path in this class returns the same 8-tuple.
 
 		Pure binning math -- no file I/O, no CDF/pickle knowledge. `fdf` can
 		span more than [start, end] (this does its own final time-filter),
@@ -1278,17 +1247,17 @@ class ShortIntervalPlotter:
 		pre-slice precisely -- only real timestamps matter, not ordering.
 
 		Shared by both data-gathering pipelines: _compute_binned (reads/
-		computes via collect_fft_data) and plot_from_fft_data (already-
-		computed-this-runtime data, no file access at all).
+		computes via collect_fft_data) and plot_from_fft_data (data computed
+		earlier in this process, no file access at all).
 		"""
 		display_dt = binning.display_dt
 		if display_dt is None:
 			display_dt = step
 		elif display_dt < step:
-			# A display column narrower than the FFT step can hold no FFT centre in
-			# most positions: at 0.02 s over a 0.05 s step, 3 of every 5 columns drew
-			# as no-data stripes (main.py's E plot, 2026-09-29). Only a smaller step
-			# gives finer time resolution, so the column widens to the step instead.
+			# A display column narrower than the FFT step leaves most columns with
+			# no FFT centre in them (at 0.02 s over a 0.05 s step, 3 of every 5
+			# columns would be no-data stripes). Only a smaller step gives finer
+			# time resolution, so the column widens to the step instead.
 			print(f'display_dt {display_dt} s is finer than the FFT step {step} s; '
 			      f'using {step} s so every column has an FFT')
 			display_dt = step
@@ -1298,12 +1267,12 @@ class ShortIntervalPlotter:
 
 		scale = scale if scale is not None else PowerScale.for_field(key)
 		vmi, vma = scale.as_tuple()
-		empty = empty_fill_for(key)   # no-data marker; independent of the scale
+		empty_fill = empty_fill_for(key)   # no-data marker; independent of the scale
 		bin_factor = binning.bin_factor
 
 		# The frequency mask here is not cosmetic. The bin EDGES below are built
 		# from the frequencies actually present in fdf, so an unmasked
-		# full-spectrum frame would push the top edge out to Nyquist and quietly
+		# full-spectrum frame would push the top edge out to Nyquist and
 		# rescale the entire y-axis. Masking first reproduces exactly the edges
 		# _analytic_log_bins derives from (pad, lpf_lim, num_bins).
 		fdf = fdf[
@@ -1315,6 +1284,7 @@ class ShortIntervalPlotter:
 			return None
 
 		fdf = fdf.copy()
+		# The DC bin (0 Hz) is counted at 1 Hz, since log bins cannot hold 0.
 		fdf.loc[fdf['frequency'] == 0, 'frequency'] = 1
 
 		# Build log-frequency bins and channelize
@@ -1324,55 +1294,54 @@ class ShortIntervalPlotter:
 		channel_map  = {f: self._channelize(f, bins) for f in fdf['frequency'].unique()}
 		fdf['channel'] = fdf['frequency'].map(channel_map)
 
-		st_ns  = np.datetime64(start, 'ns').astype(np.int64)
+		start_ns = np.datetime64(start, 'ns').astype(np.int64)
 		ye = np.arange(n_chan + 1)
 
-		# Time-bin range from the column's min/max directly -- reading the span
-		# this way avoids materializing a full-length seconds array just to call
-		# .min()/.max() on it (the per-row seconds are computed block-by-block
-		# below instead). Monotonic transform, so min/max of the transformed
-		# values equal the transform of the min/max -- identical bin edges.
-		tmin_ns = int(fdf['time'].min().value)
-		tmax_ns = int(fdf['time'].max().value)
-		t_min = (tmin_ns - st_ns) / 1e9 + 1e-12
-		t_max = (tmax_ns - st_ns) / 1e9 + 1e-12
+		# Time-bin range from the column's min/max directly, so no full-length
+		# seconds array is built just to take its min/max (the per-row seconds
+		# are computed block by block below). The transform is monotonic, so
+		# the bin edges are the same either way.
+		first_ns = int(fdf['time'].min().value)
+		last_ns = int(fdf['time'].max().value)
+		first_s = (first_ns - start_ns) / 1e9 + 1e-12
+		last_s = (last_ns - start_ns) / 1e9 + 1e-12
 
-		# Offset by display_dt/2 so t_vals sit at bin centers
-		time_bins    = np.arange(t_min - display_dt / 2, t_max + display_dt, display_dt)
+		# Offset by display_dt/2 so the FFT times sit at bin centres
+		time_bins    = np.arange(first_s - display_dt / 2, last_s + display_dt, display_dt)
 		if len(time_bins) < 2:
 			return None
 
 		n_time = len(time_bins) - 1
 
-		# Accumulate the (time-bin, channel) histogram in ROW BLOCKS instead of
-		# allocating one set of full-length (one-per-FFT-row) index arrays for
-		# the whole chunk at once -- see FFT_BIN_BLOCK_ROWS. Summing per-block
-		# counts is exact and per-block power sums match a single global pass to
-		# float64 rounding; only the transient footprint changes.
-		time_vals = fdf['time'].values      # datetime64[ns] view -- sliced per block
-		chan_vals = fdf['channel'].values
-		pwr_vals  = fdf['power'].values
-		n_rows    = len(fdf)
-		sum_flat  = np.zeros(n_time * n_chan, dtype=np.float64)
-		cnt_flat  = np.zeros(n_time * n_chan, dtype=np.int64)
-		for s in range(0, n_rows, FFT_BIN_BLOCK_ROWS):
-			e   = min(s + FFT_BIN_BLOCK_ROWS, n_rows)
-			tb  = (time_vals[s:e].astype(np.int64) - st_ns) / 1e9 + 1e-12
-			ixb = np.digitize(tb, time_bins) - 1
-			iyb = chan_vals[s:e].astype(int)
-			vb  = (ixb >= 0) & (ixb < n_time) & (iyb >= 0) & (iyb < n_chan)
-			fb  = ixb[vb] * n_chan + iyb[vb]
-			sum_flat += np.bincount(fb, weights=pwr_vals[s:e][vb], minlength=n_time * n_chan)
-			cnt_flat += np.bincount(fb, minlength=n_time * n_chan)
+		# Accumulate the (time-bin, channel) histogram in row blocks rather than
+		# building full-length per-row index arrays for the whole chunk at once
+		# -- see FFT_BIN_BLOCK_ROWS.
+		row_times    = fdf['time'].values      # datetime64[ns] view -- sliced per block
+		row_channels = fdf['channel'].values
+		row_power    = fdf['power'].values
+		n_rows       = len(fdf)
+		sum_flat     = np.zeros(n_time * n_chan, dtype=np.float64)
+		count_flat   = np.zeros(n_time * n_chan, dtype=np.int64)
+		for block_start in range(0, n_rows, FFT_BIN_BLOCK_ROWS):
+			block_end = min(block_start + FFT_BIN_BLOCK_ROWS, n_rows)
+			block_seconds = (row_times[block_start:block_end].astype(np.int64) - start_ns) / 1e9 + 1e-12
+			block_columns = np.digitize(block_seconds, time_bins) - 1
+			block_channels = row_channels[block_start:block_end].astype(int)
+			in_grid = ((block_columns >= 0) & (block_columns < n_time)
+			           & (block_channels >= 0) & (block_channels < n_chan))
+			flat_index = block_columns[in_grid] * n_chan + block_channels[in_grid]
+			sum_flat += np.bincount(flat_index, weights=row_power[block_start:block_end][in_grid],
+			                        minlength=n_time * n_chan)
+			count_flat += np.bincount(flat_index, minlength=n_time * n_chan)
 
-		sum_g  = sum_flat.reshape(n_time, n_chan)
-		cnt_g  = cnt_flat.reshape(n_time, n_chan)
-		mean_g = np.full((n_time, n_chan), empty)
-		mask   = cnt_g > 0
-		mean_g[mask] = sum_g[mask] / cnt_g[mask]
+		sum_grid   = sum_flat.reshape(n_time, n_chan)
+		count_grid = count_flat.reshape(n_time, n_chan)
+		mean_g     = np.full((n_time, n_chan), empty_fill)
+		filled     = count_grid > 0
+		mean_g[filled] = sum_grid[filled] / count_grid[filled]
 
 		# Drop the big intermediate DataFrame before returning
-		del fdf, sum_flat, cnt_flat, sum_g, cnt_g, time_vals, chan_vals, pwr_vals, channel_map, mask
+		del fdf, sum_flat, count_flat, sum_grid, count_grid, row_times, row_channels, row_power, channel_map, filled
 
 		return (mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt)
 
@@ -1380,14 +1349,13 @@ class ShortIntervalPlotter:
 		"""The acquisition phase for a grid (acquisition.acquire), run before any
 		cell is computed: every CDF the cells can open is downloaded, validated
 		and, if corrupt, fetched again, so the computation after it never
-		downloads, never validates and never meets a corrupt file (Graham,
-		2026-09-27).
+		downloads, never validates and never meets a corrupt file.
 
-		Only the probes asked for are requested, each in its own SDC call (Graham,
-		2026-09-28). Intervals that overlap are acquired once, as one span --
-		merged by the same merge_bursts the manifests use -- so no file is fetched
-		twice; intervals that don't are acquired apart, so the SDC is never asked
-		for the time between them."""
+		Only the probes asked for are requested, each in its own request.
+		Intervals that overlap are acquired once, as one span -- merged by the
+		same merge_bursts the manifests use -- so no file is fetched twice;
+		intervals that don't are acquired apart, so the time between them is
+		never downloaded."""
 		for span in merge_bursts([DataInterval(start, end, None) for start, end in intervals]):
 			acquire(key, probes, span.start, span.end, data_dir=self.data_dir, pickle_root=self.pickle_root)
 
@@ -1416,12 +1384,12 @@ class ShortIntervalPlotter:
 		download=False: forwarded through to collect_fft_data's own
 		find_cdf_files call -- see plot_intervals.
 		"""
-		fdf = collect_fft_data(
+		spectra = collect_fft_data(
 			self.data_dir, self.pickle_root, key, pad, start, end,
 			lpf_lim=binning.lpf_lim, step=step, probe=probe, download=download,
 			manifest_dir=self.manifest_dir,
 		)
-		return self._bin_fft_dataframe(fdf, key, pad, start, end, binning, step)
+		return self._bin_fft_dataframe(spectra, key, pad, start, end, binning, step)
 
 	def _stream_binned(
 		self,
@@ -1439,42 +1407,31 @@ class ShortIntervalPlotter:
 		width (hours to months): bins one file's FFT rows into the display
 		grid at a time, so peak memory is one file's FFT rows plus the grid
 		-- flat in the length of [start, end], a week bins the same as a
-		second. Mirrors stream_probe_matrix in spike_biggest_burst_fft.py's
-		BINNING discipline, adapted to this class's (mean_g, time_bins, ye,
-		bins, n_chan, vmi, vma, display_dt) contract so it can feed the same
-		_draw_onto every other compute path here uses. _compute_binned
-		(collect_fft_data) and _bin_fft_dataframe's fft_by_probe path both
-		fully materialize [start, end]'s FFT rows before binning -- fine at
-		WINDOW_S (spike-search) scale, but that's exactly what reproduced the
-		MemoryError plot_biggest_spikes.py documents for a wide window.
+		second. Bins the way stream_probe_matrix in spike_biggest_burst_fft.py
+		does, but returns this class's 8-tuple so it feeds the same _draw_onto
+		every other compute path here uses. _compute_binned (collect_fft_data)
+		and _bin_fft_dataframe's fft_by_probe path both hold all of
+		[start, end]'s FFT rows in memory before binning, which is fine at
+		WINDOW_S (spike-search) scale but runs out of memory for a wide window.
 
-		UNLIKE stream_probe_matrix (which drives ffttest.gen_fft's
-		ProcessPoolExecutor-based generator), this reads per-file FFT
-		pickles directly off disk via get_or_compute_fft -- single process,
-		no pool -- the same way collect_fft_data does. gen_fft spins up its
-		OWN ProcessPoolExecutor (twice: CDF pickling, then FFT computation)
-		plus a multiprocessing.Manager() PER CALL; this method is called once
-		per (interval, probe) cell (e.g. 2 fields x 4 probes x N 'full'
-		intervals), so an earlier version routed through gen_fft and paid
-		for that many fresh process-pool spin-ups on top of whatever real
-		work they did -- needless, since plot_biggest_spikes.py's Phase 1
-		prewarm() already computed and cached every FFT pickle this call
-		will ever touch, in ONE batched parallel pass up front. That mismatch
-		(pool-per-cell instead of one shared batch) is what made 'full'
-		columns "incredibly slow or looping" in practice, especially on
-		Windows where process spawn is expensive. Every file here is a cache
-		HIT -- get_or_compute_fft just reads it straight off disk.
+		Unlike stream_probe_matrix (which drives ffttest.gen_fft), this reads
+		per-file FFT pickles via get_or_compute_fft in this process, as
+		collect_fft_data does. gen_fft starts its own process pools and a
+		multiprocessing.Manager() on every call, and this method runs once per
+		(interval, probe) cell (e.g. 2 fields x 4 probes x N 'full'
+		intervals), so going through gen_fft would pay that start-up per cell
+		-- slow, above all on Windows, where starting a process is expensive.
+		Callers (plot_biggest_spikes.py) prewarm every FFT pickle first in one
+		batched parallel pass, so every file here is a cache hit.
 
-		write_manifest is always False (this never writes one of its own):
-		any caller wide enough to need streaming has already gone through its
-		own prewarm/manifest pass, so writing it again per (field, probe)
-		cell would be redundant.
+		It writes no interval manifest: a caller wide enough to need
+		streaming has already written one in its prewarm pass.
 
 		Returns the same 8-tuple _bin_fft_dataframe does, or None if no data.
 		"""
-		inst, mode, fs = field_burst('B' if key[0] == 'B' else 'E')   # E never follows B's selection
+		instrument, mode, sample_rate = field_burst('B' if key[0] == 'B' else 'E')   # E never follows B's selection
 
-		n_expected = int(fs * (pad * 2))
+		n_expected = int(sample_rate * (pad * 2))
 		Df         = 1.0 / (pad * 2)
 
 		span_s = (end - start).total_seconds()
@@ -1484,14 +1441,12 @@ class ShortIntervalPlotter:
 		if span_s > 0:
 			display_dt = max(display_dt, span_s / MAX_DISPLAY_COLS)
 
-		# Resolved here and handed to the grid below. This pair used to be
-		# computed and then left unused -- _FftGrid derived its own copy.
 		scale = PowerScale.for_field(key)
 
 		# Bin edges built analytically -- unlike _bin_fft_dataframe, which
-		# derives them from fdf['frequency'].unique(), streaming can't wait for
-		# the first file to arrive before it knows how big the accumulator
-		# needs to be. See _analytic_log_bins (shared with the bin README).
+		# derives them from the frequencies in the data, streaming must size
+		# the accumulator before the first file arrives. See _analytic_log_bins
+		# (shared with the bin README).
 		bins, n_chan = self._analytic_log_bins(pad, binning.lpf_lim, binning.num_bins)
 
 		n_time = int(np.floor(span_s / display_dt + 1e-9)) + 1
@@ -1499,35 +1454,38 @@ class ShortIntervalPlotter:
 			return None
 
 		# Validated as discovered, seam neighbours included -- see ffttest.cdf_check.
-		check = cdf_check(key, probe, pickle_root=self.pickle_root)
-		cdf_files = find_cdf_files(self.data_dir, inst, mode, start, end, probe=probe, download=download,
-		                           check=check)
+		cdf_checker = cdf_check(key, probe, pickle_root=self.pickle_root)
+		cdf_files = find_cdf_files(self.data_dir, instrument, mode, start, end, probe=probe, download=download,
+		                           check=cdf_checker)
 		if not cdf_files:
 			return None
 
-		data_files = find_local_cdfs(self.data_dir, inst, mode, start, end, probe=probe,
-		                             pickle_root=self.pickle_root, check=check)
+		data_files = find_local_cdfs(self.data_dir, instrument, mode, start, end, probe=probe,
+		                             pickle_root=self.pickle_root, check=cdf_checker)
 		if not data_files:
 			return None
 
 		grid = _FftGrid(key, pad, start, end, binning, step,
 		                bins, n_chan, scale=scale)
 
-		# Neighbours from disk at both ends -- see pair_with_next_cdf.
+		# Each file's neighbours come from disk, even at the request's ends, so
+		# a window near a file seam borrows the same samples whatever the
+		# request -- see pair_with_next_cdf.
 		for (file_time, curr_path, prev_file_time, prev_path,
 		     next_file_time, next_path) in pair_with_next_cdf(
-				data_files, self.data_dir, inst, mode, probe, check=check):
-			fft_pkl = _fft_pickle_path(self.pickle_root, inst, mode, pad, file_time, probe=probe, step=step)
-			fdf = get_or_compute_fft(
-				(curr_path, next_path, file_time, next_file_time, fft_pkl,
+				data_files, self.data_dir, instrument, mode, probe, check=cdf_checker):
+			pickle_path = _fft_pickle_path(self.pickle_root, instrument, mode, pad, file_time, probe=probe,
+			                               step=step)
+			spectra = get_or_compute_fft(
+				(curr_path, next_path, file_time, next_file_time, pickle_path,
 				 prev_path, prev_file_time),
-				key=key, inst=inst, mode=mode, fs=fs, pad=pad,
+				key=key, inst=instrument, mode=mode, fs=sample_rate, pad=pad,
 				n_expected=n_expected, Df=Df, step=step,
 			)
-			# No ceiling filter needed on this line: `grid` was constructed with
-			# lpf_lim above, and _FftGrid.add masks every frame on the way in.
-			grid.add(fdf)
-			del fdf
+			# No ceiling filter needed here: _FftGrid.add masks every frame to
+			# the grid's lpf_lim on the way in.
+			grid.add(spectra)
+			del spectra
 
 		return grid.result()
 
@@ -1561,15 +1519,15 @@ class ShortIntervalPlotter:
 		if not grid.usable:
 			return None
 
-		for path in fft_paths or ():
+		for pickle_path in fft_paths or ():
 			try:
-				fdf = pd.read_pickle(path)
+				spectra = pd.read_pickle(pickle_path)
 			except Exception as exc:
-				print(f'[bin] skipping unreadable FFT pickle {path}: '
+				print(f'[bin] skipping unreadable FFT pickle {pickle_path}: '
 				      f'{type(exc).__name__}: {exc}', flush=True)
 				continue
-			grid.add(fdf)
-			del fdf
+			grid.add(spectra)
+			del spectra
 
 		return grid.result()
 
@@ -1588,10 +1546,11 @@ class ShortIntervalPlotter:
 		scoped to this cell's own [start, end] by the caller -- drawn as a
 		curve on top of the pcolormesh via fce.overlay_fce. None/empty draws
 		nothing. Imported lazily, only when actually overlaying, so this
-		module stays free of any hard dependency on fce.py (matches fce.py's
-		own "optional companion" design -- see its module docstring).
+		module does not depend on fce.py (an optional companion -- see its
+		module docstring).
 		"""
 		norm = mpl.colors.LogNorm(vmin=vmi, vmax=vma)
+		# Anything the mesh does not cover shows the colour of the scale's floor.
 		ax.set_facecolor(plt.cm.jet(norm(vmi)))
 
 		mappable = ax.pcolormesh(time_bins, ye, mean_g.T, norm=norm, cmap='jet')
@@ -1600,15 +1559,14 @@ class ShortIntervalPlotter:
 			from fce import overlay_fce
 			overlay_fce(ax, start, bins, fce[0], fce[1])
 
-		# Y-axis: show 10, 100, 1000 Hz ticks where they fall within the bins.
-		# Set AFTER pcolormesh/overlay (not before) -- ax.plot() (the overlay)
-		# triggers its own view autoscale on add, which would otherwise widen
-		# the view back out to the full [0, n_chan] data extent and silently
-		# undo the deliberate bottom crop below.
+		# Y-axis: show 10, 100, 1000 Hz ticks where they fall within the bins,
+		# and start the view at the 10 Hz channel. Set AFTER pcolormesh/overlay:
+		# ax.plot() (the overlay) autoscales the view when added, which would
+		# widen it back out to the full [0, n_chan] extent.
 		tick_freqs = [f for f in [10, 100, 1000] if f <= bins[-1]]
-		tick_chans = [self._channelize(f, bins) for f in tick_freqs]
+		tick_channels = [self._channelize(f, bins) for f in tick_freqs]
 		ax.set_ylim(bottom=self._channelize(10, bins), top=n_chan)
-		ax.yaxis.set_major_locator(FixedLocator(tick_chans))
+		ax.yaxis.set_major_locator(FixedLocator(tick_channels))
 		ax.set_yticklabels([str(f) for f in tick_freqs])
 
 		if is_left_col:
@@ -1624,21 +1582,19 @@ class ShortIntervalPlotter:
 		return mappable
 
 	# ------------------------------------------------------------------
-	# Private helpers (unchanged)
+	# Private helpers
 	# ------------------------------------------------------------------
 
 	@classmethod
 	def _analytic_log_bins(cls, pad: float, lpf_lim: float, num_bins: int):
-		"""(bins, n_chan) derived from CONFIG ALONE -- no FFT data required.
+		"""(bins, n_chan) derived from the settings alone -- no FFT data required.
 
-		The FFT grid's frequencies are deterministic multiples of Df = 1/(2*pad)
-		up to lpf_lim, so the log-bin edges are fully determined by (pad,
-		lpf_lim, num_bins) before a single sample is read. _stream_binned has
-		always needed that (it must size its accumulator before the first file
-		arrives); the bin README needs it for a different reason -- the README
-		describes the BINNING, which exists whether or not any probe turned out
-		to have data in the window, so gating it on a successfully computed
-		cell was wrong. Shared here so both get the same edges by construction.
+		The FFT grid's frequencies are multiples of Df = 1/(2*pad) up to
+		lpf_lim, so the log-bin edges are fully determined by (pad, lpf_lim,
+		num_bins) before a single sample is read. _stream_binned needs that to
+		size its accumulator before the first file arrives; the bin README
+		needs it because it describes the binning, which exists whether or not
+		any probe has data in the window. Shared so both get the same edges.
 		"""
 		Df = 1.0 / (pad * 2)
 		bin_factor = lpf_lim ** (1 / num_bins)
@@ -1655,11 +1611,9 @@ class ShortIntervalPlotter:
 
 		bins/n_chan/display_dt come from an actually-computed cell when there
 		was one (so the file reports the exact grid that was drawn/exported);
-		otherwise they are derived from config via _analytic_log_bins, which
-		is what makes the README appear even for a field whose probes had no
-		data in the window. Before that fallback existed, a request where (say)
-		E had no overlapping good data silently produced no E README at all,
-		while B -- same run, same code path -- produced one.
+		otherwise they are derived from the settings via _analytic_log_bins,
+		so a field whose probes had no data in the window still gets its
+		README.
 
 		Filename carries the span when given; callers writing into a folder
 		already named for the request (the per-request CSV folders) omit it.
@@ -1691,21 +1645,29 @@ class ShortIntervalPlotter:
 		freqs is sorted ascending first: the index walk below assumes freqs[-1] is
 		the top frequency. pandas' .unique() returns values in order of appearance,
 		not sorted, so passing it unsorted would make the top edge some arbitrary
-		mid-band frequency (non-monotonic edges that never reach lpf_lim)."""
+		mid-band frequency (non-monotonic edges that never reach lpf_lim).
+
+		The walk starts at the top frequency and divides the INDEX by bin_factor
+		for each next edge down. The frequencies are evenly spaced (multiples of
+		Df), so that divides the frequency too, giving log-spaced edges. The
+		lowest frequency is always the bottom edge. Returns the edges ascending,
+		as ints (Hz)."""
 		freqs = np.unique(np.asarray(freqs))
-		df = 1 / (pad * 2)
-		h  = len(freqs) - 1
-		b  = []
-		while freqs[h] >= df and h > 0:
-			b.append(int(freqs[h]))
-			h = int(h // bin_factor)
-		b.append(int(freqs[0]))
-		b.reverse()
-		return b
+		Df = 1 / (pad * 2)
+		edge_index = len(freqs) - 1
+		edges = []
+		while freqs[edge_index] >= Df and edge_index > 0:
+			edges.append(int(freqs[edge_index]))
+			edge_index = int(edge_index // bin_factor)
+		edges.append(int(freqs[0]))
+		edges.reverse()
+		return edges
 
 	@staticmethod
 	def _channelize(x, bins: list) -> int:
-		"""Map a frequency value to its log-bin channel index."""
+		"""Map a frequency value to its log-bin channel index: channel i holds
+		(bins[i-1], bins[i]] and channel 0 holds bins[0]. A frequency outside
+		the edges maps to 0."""
 		if x == bins[0]:
 			return 0
 		for i in range(1, len(bins)):

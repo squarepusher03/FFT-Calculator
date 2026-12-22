@@ -8,9 +8,9 @@ The window is event_window.py; the work is event_export.py.
 
 This file is deliberately almost empty. On Windows every worker process of the
 FFT pools starts by re-importing the script that launched the program, so
-whatever this file imports at the top is imported again in every worker -- the
-lesson recorded in ffttest.py above SAMPLE_RATE. The window and the pipeline are
-imported only inside the guard, which workers never run.
+whatever this file imports at the top is imported again in every worker. The
+window and the pipeline are imported only inside the guard, which workers never
+run.
 """
 import os
 

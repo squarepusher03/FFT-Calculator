@@ -24,18 +24,18 @@ Composed from pieces the pipeline already has, not re-derived:
     always starts/ends exactly on the range edge and is flagged as clipped,
     even when the edge falls inside one of its sub-EVENT_GAP_S dropouts.
     A good run of fewer than ffttest.MIN_GOOD_RUN_SAMPLES samples is no part
-    of an event (Graham, 2026-10-09), as in the manifests.
+    of an event, as in the manifests.
   * FFTs are planned as ffttest.prewarm plans them (one job per file) and
-    binned in the pool workers (prepare_export; no FFT pickles since
-    2026-11-23). Binning, panel drawing and CSV shaping are the pieces
-    plot_good_chunks uses (short_interval._FftGrid, ShortIntervalPlotter.
-    _draw_onto, fft_excel_export._probe_dataframe), assembled here for one
-    probe and one event. Only the figure frame (title, colorbar, x-limits) is
-    repeated here.
+    binned in the pool workers (prepare_export), so no FFT pickle is written.
+    Binning, panel drawing and CSV shaping are the pieces plot_good_chunks
+    uses (short_interval._FftGrid, ShortIntervalPlotter._draw_onto,
+    fft_excel_export._probe_dataframe), assembled here for one probe and one
+    event. Only the figure frame (title, colorbar, x-limits) is repeated here.
   * PAD, NUM_BINS, EVENT_GAP_S, TRUST_GOOD_PICKLES and the probe list are read
     from plot_biggest_spikes, so the UI and the driver cannot drift apart.
 
-All times are UTC: MMS Epoch is TT2000, converted to UTC as pycdf did (cdf_file, since 2026-12-14).
+All times are UTC: MMS Epoch is TT2000, converted to UTC by cdf_file the same
+way pycdf converts it.
 """
 import os
 import re
@@ -77,8 +77,8 @@ EVENT_GAP_S        = driver.EVENT_GAP_S
 TRUST_GOOD_PICKLES = driver.TRUST_GOOD_PICKLES
 PROBES             = tuple(driver.probes)
 FIELDS             = ('B', 'E')
-# Window-centre stride. Every call the driver makes leaves ffttest's default of
-# 0.05 s in place, so this is the value the FFT cache on disk was built with.
+# Window-centre stride in seconds: ffttest's default, which every call the
+# driver makes leaves in place.
 STEP               = 0.05
 DEFAULT_LPF_HZ     = 3000
 MIN_LPF_HZ         = 100
@@ -96,11 +96,10 @@ WRITTEN_NO_FCE = 'written without the f_ce line: no FGM samples in the event'
 NO_FFT_ROWS    = f'skipped: no FFT rows fell inside the event (e.g. shorter than one {2 * PAD:g} s window)'
 DISCARDED      = 'cancelled while it was being written: its new files were deleted'   # only with `cancelled`
 
-# Output written whole or not at all (Graham, 2026-11-24: on a cancel "the only files that should be deleted are
-# ones being currently downloaded and output artifacts currently being generated, the rest should persist"). Each
-# file is written as <name>.partial and moved into place only once its event (or event image) is complete; a cancel
-# before then deletes the partials, so the event's old files, if any, stay as they were. Partials open now are listed
-# so a force quit can delete them (discard_partial_outputs); prepare_export sweeps any left by a dead process.
+# Output is written whole or not at all. Each file is written as <name>.partial and moved into place only once its
+# event (or event image) is complete; a cancel before then deletes the partials, so the event's old files, if any,
+# stay as they were, and finished files are never touched. Partials open now are listed in _writing so a force quit
+# can delete them (discard_partial_outputs); prepare_export sweeps any left by a dead process.
 PARTIAL = '.partial'
 _writing = set()
 _writing_lock = threading.Lock()
@@ -108,56 +107,58 @@ _commit_lock = threading.Lock()       # held while an event's partials are moved
 
 
 def _partial(path):
-	p = path + PARTIAL
+	"""The .partial path to write `path` through, listed as being written."""
+	partial_path = path + PARTIAL
 	with _writing_lock:
-		_writing.add(p)
-	return p
+		_writing.add(partial_path)
+	return partial_path
 
 
 def _drop_partials(paths):
-	for p in paths:
+	"""Delete these partials (missing ones are fine) and unlist them."""
+	for path in paths:
 		try:
-			os.remove(p)
+			os.remove(path)
 		except OSError:
 			pass
 		with _writing_lock:
-			_writing.discard(p)
+			_writing.discard(path)
 
 
 def _commit_partials(pairs):
 	"""Move each (partial, final) into place, all of them, with no cancel check in between."""
 	with _commit_lock:
-		for part, final in pairs:
+		for partial_path, final_path in pairs:
 			for attempt in range(5):           # a virus scanner or indexer can hold a fresh file for a moment
 				try:
-					os.replace(part, final)
+					os.replace(partial_path, final_path)
 					break
 				except PermissionError:
 					if attempt == 4:
 						raise
 					_time.sleep(0.2 * (attempt + 1))
 			with _writing_lock:
-				_writing.discard(part)
+				_writing.discard(partial_path)
 
 
 def discard_partial_outputs(wait_s=5.0):
 	"""Force quit: wait (bounded) for a commit under way, then delete every partial still listed. Returns the paths
 	not deleted (a file still held open by its writer on Windows)."""
-	got = _commit_lock.acquire(timeout=wait_s)
+	acquired = _commit_lock.acquire(timeout=wait_s)
 	try:
 		with _writing_lock:
 			paths = list(_writing)
-		left = []
-		for p in paths:
+		not_deleted = []
+		for path in paths:
 			try:
-				os.remove(p)
+				os.remove(path)
 			except FileNotFoundError:
 				pass
 			except OSError:
-				left.append(p)
-		return left
+				not_deleted.append(path)
+		return not_deleted
 	finally:
-		if got:
+		if acquired:
 			_commit_lock.release()
 
 
@@ -166,17 +167,17 @@ def sweep_partials(top_dir):
 	force quit). Returns how many were deleted."""
 	with _writing_lock:
 		ours = set(_writing)
-	n = 0
-	for d, _sub, names in os.walk(top_dir):
+	n_deleted = 0
+	for dir_path, _subdirs, names in os.walk(top_dir):
 		for name in names:
-			p = os.path.join(d, name)
-			if name.endswith(PARTIAL) and p not in ours:
+			path = os.path.join(dir_path, name)
+			if name.endswith(PARTIAL) and path not in ours:
 				try:
-					os.remove(p)
-					n += 1
+					os.remove(path)
+					n_deleted += 1
 				except OSError:
 					pass
-	return n
+	return n_deleted
 
 
 class Cancelled(Exception):
@@ -199,15 +200,16 @@ def parse_time_text(text):
 	"""
 	if text is None or not text.strip():
 		return None
-	m = _TIME_RE.match(text)
-	if not m:
+	match = _TIME_RE.match(text)
+	if not match:
 		raise ValueError(f'"{text.strip()}" is not a time -- use HH:MM, HH:MM:SS or HH:MM:SS.ff')
-	hh, mm = int(m.group(1)), int(m.group(2))
-	ss = int(m.group(3)) if m.group(3) else 0
-	frac = m.group(4) or ''
-	if hh > 23 or mm > 59 or ss > 59:
+	hour, minute = int(match.group(1)), int(match.group(2))
+	second = int(match.group(3)) if match.group(3) else 0
+	hundredths = match.group(4) or ''
+	if hour > 23 or minute > 59 or second > 59:
 		raise ValueError(f'"{text.strip()}" is out of range (00:00 to 23:59:59.99)')
-	return time(hh, mm, ss, int(frac.ljust(2, '0')) * 10_000 if frac else 0)
+	# '.5' means 50 hundredths; one hundredth is 10 000 microseconds.
+	return time(hour, minute, second, int(hundredths.ljust(2, '0')) * 10_000 if hundredths else 0)
 
 
 @dataclass(frozen=True)
@@ -267,7 +269,7 @@ def label_ts(dt):
 
 def fields_suffix(fields):
 	"""'B', 'E' or 'BE' -- always in that order, whatever order `fields` is in."""
-	suffix = ''.join(f for f in FIELDS if f in fields)
+	suffix = ''.join(field for field in FIELDS if field in fields)
 	if not suffix:
 		raise ValueError('Select at least one field.')
 	return suffix
@@ -305,16 +307,10 @@ def lpf_bounds(pad=PAD, fs=SAMPLE_RATE):
 	round((fs/2)/Df)*Df -- 4096 Hz at BurstRate.SCB = 8192 and 8192 Hz at BurstRate.SCHB =
 	16384, both at pad = 0.25.
 
-	This stopped one grid step short (4094) until 2026-09-13, which was right
-	only while _compute_file_ffts still doubled an even window's Nyquist bin:
-	that bin was overstated 2x, so withholding it hid a real error. The doubling
-	is gone -- DC and Nyquist are both left undoubled now -- so the row is
-	ordinary, correctly-normalised data, attenuated by the instrument's
-	anti-alias filter exactly like the rows just beneath it (measured: 4094 Hz
-	already sits at 0.67x the flat 4082-4092 plateau, and 4094 is not a special
-	bin). Verified against the CDF's own FREQUENCY_FILTER attribute --
-	`Fsamp>8192Hz ... Fmax>4096.0000Hz (=Fsamp/2=Fnyquist)` -- and a measured
-	122072 ns sample step (8191.887 Hz, the clock running 13.8 ppm slow).
+	The Nyquist row is ordinary, correctly normalised data: in the one-sided PSD
+	neither DC nor Nyquist is doubled. The instrument's anti-alias filter
+	attenuates it just like the rows beneath it (the SCM CDFs' FREQUENCY_FILTER
+	attribute reads `Fsamp>8192Hz ... Fmax>4096.0000Hz (=Fsamp/2=Fnyquist)`).
 	"""
 	df = 1.0 / (2.0 * pad)
 	return MIN_LPF_HZ, int(round((fs / 2.0) / df) * df)
@@ -336,20 +332,21 @@ def count_local_files(letter, probe, start, end):
 	"""
 	inst, mode = INSTRUMENTS[letter]
 	files = _scan_cdf_files(data_dir=DATA_DIR, inst=inst, mode=mode, probe=probe)
-	n = sum(1 for ft, _p in files if start <= ft < end)
-	before = [p for ft, p in files if ft < start]
-	if before:
+	n_files = sum(1 for file_time, _path in files if start <= file_time < end)
+	stamped_before = [path for file_time, path in files if file_time < start]
+	if stamped_before:
 		# Validated before its bounds are read (ffttest.cdf_check): a bad one is
-		# deleted and counted, and holds no data here.
+		# deleted and counted, and holds no data here. check() returns the files
+		# that passed.
 		check = cdf_check(_bounds_key(inst=inst), probe, pickle_root=PICKLE_ROOT)
 		try:
-			last = (cdf_time_bounds(before[-1], key=_bounds_key(inst=inst), probe=probe)[1]
-			        if check([before[-1]]) else None)
+			data_end = (cdf_time_bounds(stamped_before[-1], key=_bounds_key(inst=inst), probe=probe)[1]
+			            if check([stamped_before[-1]]) else None)
 		except Exception:
-			last = None
-		if last is not None and last >= start:
-			n += 1
-	return n
+			data_end = None
+		if data_end is not None and data_end >= start:
+			n_files += 1
+	return n_files
 
 
 class Coverage(dict):
@@ -366,27 +363,29 @@ def check_coverage(rng, letters, probes, cancelled=None):
 	The acquisition phase's validation runs first (acquisition.acquire with
 	download=False): every CDF the range can open is checked once, and a corrupt
 	one is deleted and counted before anything here counts or reads it. Nothing
-	after it validates or deletes (Graham, 2026-09-27)."""
+	after it validates or deletes."""
 	refetch = set()
 	for letter in letters:
-		got = acquire(letter, probes, rng.start, rng.end, data_dir=DATA_DIR, pickle_root=PICKLE_ROOT,
-		              download=False, cancelled=cancelled)
-		for name in got.unresolved:                     # CDF names: mms<probe>_...
-			m = re.match(r'mms(\d)_', name)
-			if m:
-				refetch.add((int(m.group(1)), letter))
-	coverage = Coverage({(p, l): count_local_files(l, p, rng.start, rng.end) for p in probes for l in letters})
+		acquired = acquire(letter, probes, rng.start, rng.end, data_dir=DATA_DIR, pickle_root=PICKLE_ROOT,
+		                   download=False, cancelled=cancelled)
+		for name in acquired.unresolved:                # CDF names: mms<probe>_...
+			match = re.match(r'mms(\d)_', name)
+			if match:
+				refetch.add((int(match.group(1)), letter))
+	coverage = Coverage({(probe, letter): count_local_files(letter, probe, rng.start, rng.end)
+	                     for probe in probes for letter in letters})
 	coverage.refetch = frozenset(refetch)
 	return coverage
 
 
 def download_missing(rng, missing, log=print, cancelled=None):
-	"""Fetch what the SDC has for each (probe, letter) in `missing` over the range,
+	"""Download the CDFs for each (probe, letter) in `missing` over the range,
 	through the acquisition phase: one acquisition.acquire per instrument, which
-	requests each probe in its own paced SDC call (Graham, 2026-09-28), validates
-	everything it can open, and fetches a corrupt file again, up to 5 downloads.
-	This is the only place the SDC is ever contacted. `cancelled` is checked between
-	calls and while waiting out the gap between them."""
+	requests each probe in its own paced call, validates everything it can open,
+	and fetches a corrupt file again, up to 5 downloads. This is the only place
+	the export downloads anything (from the source the settings name: CDAWeb or
+	the SDC). `cancelled` is checked between calls and while waiting out the gap
+	between them."""
 	by_letter = {}
 	for probe, letter in missing:
 		by_letter.setdefault(letter, set()).add(probe)
@@ -414,19 +413,20 @@ class Event:
 
 
 def _py(t):
+	"""A datetime64, Timestamp or int64 ns as a Python datetime (sub-microsecond digits dropped)."""
 	return pd.Timestamp(t).to_pydatetime(warn=False)
 
 
 def clip_bursts(bursts, rng, probe, field):
 	"""Clip merged bursts to the range -> Events. A burst wholly outside is
 	dropped; one the range cuts is kept up to the edge and flagged."""
-	out = []
-	for b in bursts:
-		s, e = _py(b.start), _py(b.end)
-		cs, ce = max(s, rng.start), min(e, rng.end)
-		if cs < ce:
-			out.append(Event(probe, field, cs, ce, s < rng.start, e > rng.end))
-	return out
+	events = []
+	for burst in bursts:
+		burst_start, burst_end = _py(burst.start), _py(burst.end)
+		start, end = max(burst_start, rng.start), min(burst_end, rng.end)
+		if start < end:
+			events.append(Event(probe, field, start, end, burst_start < rng.start, burst_end > rng.end))
+	return events
 
 
 def find_events(rng, fields, probes, cancelled=lambda: False, log=print):
@@ -434,8 +434,8 @@ def find_events(rng, fields, probes, cancelled=lambda: False, log=print):
 	start. Checks the CDFs it finds (an unreadable one is deleted and logged, as
 	the driver does) and reads their good runs from the per-CDF sidecars;
 	computes no FFTs."""
-	specs = [(field_spec(f)['sig_key'], p, PAD, DEFAULT_LPF_HZ, [(rng.start, rng.end, False)])
-	         for f in fields for p in probes]
+	specs = [(field_spec(field)['sig_key'], probe, PAD, DEFAULT_LPF_HZ, [(rng.start, rng.end, False)])
+	         for field in fields for probe in probes]
 	if not specs:
 		return []
 	log(f'Finding events: {len(fields)} field(s) x {len(probes)} probe(s) ...')
@@ -446,31 +446,33 @@ def find_events(rng, fields, probes, cancelled=lambda: False, log=print):
 	# (file_time, probe, field) -> CDF, for every file that survived discovery's
 	# stale-anchor check. The field letter is part of the key for the reason
 	# prewarm documents: SCM and EDP files share filename stamps.
-	cdf_by = {(job[0][2], fft_owner[pkl][1], fft_owner[pkl][0][0]): job[0][0]
-	          for pkl, job in fft_jobs.items()}
+	cdf_by_stamp = {(job[0][2], fft_owner[pickle_path][1], fft_owner[pickle_path][0][0]): job[0][0]
+	                for pickle_path, job in fft_jobs.items()}
 
 	events = []
 	for key, inst, _mode, probe, _pad, fs, window_files in manifest_specs:
 		fld = key[0]
-		cdfs = [c for _st, _ts, _stream, files in window_files for c in files
-		        if (_parse_cdf_time(path=c), probe, fld) in cdf_by]
+		cdf_paths = [cdf_path for _st, _ts, _stream, files in window_files for cdf_path in files
+		             if (_parse_cdf_time(path=cdf_path), probe, fld) in cdf_by_stamp]
 
+		# The segments resolver for one CDF path. The defaults bind this
+		# iteration's values, not the loop variables.
 		def segments(cdf, probe=probe, fs=fs, fld=fld, inst=inst):
 			if cancelled():
 				raise Cancelled
 			if TRUST_GOOD_PICKLES:
 				return _segments_via_sidecar(
-					cdf_path=cdf_by[(_parse_cdf_time(path=cdf), probe, fld)], key=fld, fs=fs,
+					cdf_path=cdf_by_stamp[(_parse_cdf_time(path=cdf), probe, fld)], key=fld, fs=fs,
 					probe=probe, pickle_root=PICKLE_ROOT)
-			finder = _scm_good_segments if inst == 'scm' else _edp_good_segments
-			return finder(cdf, probe)
+			good_segments = _scm_good_segments if inst == 'scm' else _edp_good_segments
+			return good_segments(cdf, probe)
 
-		bursts = merge_bursts(cdf_data_intervals(cdfs, segments_resolver=segments, **good_run_rule(fs)),
+		bursts = merge_bursts(cdf_data_intervals(cdf_paths, segments_resolver=segments, **good_run_rule(fs)),
 		                      tol=timedelta(seconds=EVENT_GAP_S))
 		found = clip_bursts(bursts, rng, probe, fld)
-		log(f'  MMS{probe} {fld}: {len(cdfs)} file(s), {len(found)} event(s)')
+		log(f'  MMS{probe} {fld}: {len(cdf_paths)} file(s), {len(found)} event(s)')
 		events.extend(found)
-	events.sort(key=lambda e: (e.start, e.probe, e.field))
+	events.sort(key=lambda event: (event.start, event.probe, event.field))
 	return events
 
 
@@ -510,28 +512,29 @@ def fgm_runs(probe, rng, tol_s=EVENT_GAP_S, log=print):
 	from ffttest import _epoch_datetime64
 	inst, mode = INSTRUMENTS['F']
 	files = _scan_cdf_files(data_dir=DATA_DIR, inst=inst, mode=mode, probe=probe)
-	before = [i for i, (ft, _p) in enumerate(files) if ft < rng.start]
-	wanted = [path for ft, path in files[before[-1] if before else 0:] if ft < rng.end]
+	i_before = [i for i, (file_time, _path) in enumerate(files) if file_time < rng.start]
+	wanted = [path for file_time, path in files[i_before[-1] if i_before else 0:] if file_time < rng.end]
 	# Validated before any is opened (ffttest.cdf_check): a bad one is deleted and
-	# counted toward the 5 strikes instead of being opened, logged and left there.
+	# counted toward its 5 download attempts, never opened.
 	usable = cdf_check('F', probe, pickle_root=PICKLE_ROOT)(wanted)
-	chunks = []
+	time_chunks = []
 	for path in usable:
 		try:
 			with open_cdf(path) as cdf:
-				t = _epoch_datetime64(cdf, 'Epoch').as_unit('ns').asi8
+				times_ns = _epoch_datetime64(cdf, 'Epoch').as_unit('ns').asi8
 		except Exception as exc:
 			log(f'  MMS{probe} FGM: cannot read {os.path.basename(path)} ({type(exc).__name__}: {exc}) -- skipped')
 			continue
-		if len(t):
-			chunks.append(t)
-	if not chunks:
+		if len(times_ns):
+			time_chunks.append(times_ns)
+	if not time_chunks:
 		return []
-	t = np.sort(np.concatenate(chunks))
-	breaks = np.flatnonzero(np.diff(t) >= tol_s * 1e9)
+	times_ns = np.sort(np.concatenate(time_chunks))
+	# A run ends before every step of tol_s or more.
+	breaks = np.flatnonzero(np.diff(times_ns) >= tol_s * 1e9)
 	starts = np.concatenate(([0], breaks + 1))
-	ends = np.concatenate((breaks, [len(t) - 1]))
-	return [(_py(t[s]), _py(t[e])) for s, e in zip(starts, ends)]
+	ends = np.concatenate((breaks, [len(times_ns) - 1]))
+	return [(_py(times_ns[first]), _py(times_ns[last])) for first, last in zip(starts, ends)]
 
 
 def coverage_of(start, end, runs, tol_s=EVENT_GAP_S):
@@ -542,29 +545,30 @@ def coverage_of(start, end, runs, tol_s=EVENT_GAP_S):
 	anyway. Full: no uncovered stretch of tol_s or more. None: no overlap at all.
 	Partial: anything between, with `fraction` the share left after the
 	uncovered stretches that count."""
-	span = (end - start).total_seconds()
-	overlapping = sorted((max(s, start), min(e, end)) for s, e in runs if s < end and e > start)
-	if span <= 0 or not overlapping:
+	span_s = (end - start).total_seconds()
+	overlapping = sorted((max(run_start, start), min(run_end, end)) for run_start, run_end in runs
+	                     if run_start < end and run_end > start)
+	if span_s <= 0 or not overlapping:
 		return FgmCoverage(FGM_NONE, 0.0)
 	gaps, cursor = [], start
-	for s, e in overlapping:
-		if s > cursor:
-			gaps.append((cursor, s))
-		cursor = max(cursor, e)
+	for run_start, run_end in overlapping:
+		if run_start > cursor:
+			gaps.append((cursor, run_start))
+		cursor = max(cursor, run_end)
 	if cursor < end:
 		gaps.append((cursor, end))
-	counted = tuple(g for g in gaps if (g[1] - g[0]).total_seconds() >= tol_s)
+	counted = tuple(gap for gap in gaps if (gap[1] - gap[0]).total_seconds() >= tol_s)
 	if not counted:
 		return FgmCoverage(FGM_FULL, 1.0)
-	missing = sum((b - a).total_seconds() for a, b in counted)
-	return FgmCoverage(FGM_PARTIAL, max(0.0, 1.0 - missing / span), counted)
+	missing_s = sum((gap_end - gap_start).total_seconds() for gap_start, gap_end in counted)
+	return FgmCoverage(FGM_PARTIAL, max(0.0, 1.0 - missing_s / span_s), counted)
 
 
 def fgm_coverage(events, rng, runs_for=None, log=print):
 	"""{event: FgmCoverage} -- FGM runs are read once per probe, not per event."""
 	runs_for = runs_for or (lambda probe: fgm_runs(probe, rng, log=log))
-	runs = {p: runs_for(p) for p in sorted({e.probe for e in events})}
-	return {ev: coverage_of(ev.start, ev.end, runs[ev.probe]) for ev in events}
+	runs_by_probe = {probe: runs_for(probe) for probe in sorted({event.probe for event in events})}
+	return {event: coverage_of(event.start, event.end, runs_by_probe[event.probe]) for event in events}
 
 
 # --------------------------------------------------------------------------
@@ -583,7 +587,7 @@ class EventGroup:
 
 	@property
 	def probes(self):
-		return tuple(sorted({m.probe for m in self.members}))
+		return tuple(sorted({member.probe for member in self.members}))
 
 	@property
 	def start(self):
@@ -591,7 +595,7 @@ class EventGroup:
 
 	@property
 	def end(self):
-		return max(m.end for m in self.members)
+		return max(member.end for member in self.members)
 
 	@property
 	def duration_s(self):
@@ -605,17 +609,17 @@ class EventGroup:
 		image after the first event at its start time, and every probe here shares
 		that start, so this order is what keeps a grouped run naming its images
 		after the same probe an ungrouped run does."""
-		clipped_start = any(m.clipped_start for m in self.members)
-		clipped_end = any(m.clipped_end for m in self.members)
-		first = self.members[0].probe
-		order = [first] + [p for p in self.probes if p != first]
-		return [Event(p, self.field, self.start, self.end, clipped_start, clipped_end) for p in order]
+		clipped_start = any(member.clipped_start for member in self.members)
+		clipped_end = any(member.clipped_end for member in self.members)
+		first_probe = self.members[0].probe
+		probe_order = [first_probe] + [probe for probe in self.probes if probe != first_probe]
+		return [Event(probe, self.field, self.start, self.end, clipped_start, clipped_end) for probe in probe_order]
 
 
 def without_probes(events, excluded):
 	"""The events, minus every one on an excluded probe."""
 	excluded = set(excluded)
-	return [e for e in events if e.probe not in excluded]
+	return [event for event in events if event.probe not in excluded]
 
 
 def group_events(events, tol_s=GROUP_START_S):
@@ -625,18 +629,19 @@ def group_events(events, tol_s=GROUP_START_S):
 	Leaving a probe out and regrouping recalculates each group's start and end
 	from the members that remain."""
 	groups = []
-	for fld in FIELDS:
+	for field in FIELDS:
 		current = []
-		for ev in sorted((e for e in events if e.field == fld), key=lambda e: (e.start, e.probe)):
-			if current and (ev.start - current[0].start).total_seconds() <= tol_s:
-				current.append(ev)
+		for event in sorted((event for event in events if event.field == field),
+		                    key=lambda event: (event.start, event.probe)):
+			if current and (event.start - current[0].start).total_seconds() <= tol_s:
+				current.append(event)
 				continue
 			if current:
-				groups.append(EventGroup(fld, tuple(current)))
-			current = [ev]
+				groups.append(EventGroup(field, tuple(current)))
+			current = [event]
 		if current:
-			groups.append(EventGroup(fld, tuple(current)))
-	groups.sort(key=lambda g: (g.start, FIELDS.index(g.field)))
+			groups.append(EventGroup(field, tuple(current)))
+	groups.sort(key=lambda group: (group.start, FIELDS.index(group.field)))
 	return groups
 
 
@@ -654,13 +659,11 @@ class ExportSettings:
 	layout: str = 'tall'       # 'tall' or 'wide' -- see _probe_dataframe
 	# Colour-scale limits, one PowerScale per field. Purely visual: they change
 	# graph.png and nothing else -- ffts.csv is byte-identical whatever they are.
-	# That is why they are deliberately NOT part of top_dir: re-running a request
-	# at a different scale overwrites the previous PNGs in place, by choice.
+	# That is why they are NOT part of top_dir: re-running a request at a
+	# different scale overwrites the previous PNGs in place.
 	scales: Optional[Mapping[str, 'PowerScale']] = None
-	# Which of the two files each event folder gets (Graham, 2026-10-07: "If there
-	# is no option to export only CSVs or only graphs in the app, it should be
-	# created"). Both by default, as always; at least one. They choose files
-	# only: what is in a file written either way is the same, byte for byte.
+	# Which of the two files each event folder gets: both by default, at least
+	# one. They choose files only: a file's content is the same either way.
 	csv: bool = True
 	graph: bool = True
 
@@ -682,12 +685,13 @@ class ExportSettings:
 			raise ValueError(f'The CSV layout must be one of {LAYOUTS}.')
 		if not (self.csv or self.graph):
 			raise ValueError('Choose the CSV, the graph or both.')
-		for fld in self.fields:
-			self.scale_for(fld)        # PowerScale validates itself on construction
+		for field in self.fields:
+			self.scale_for(field)      # PowerScale validates itself on construction
 		fields_suffix(self.fields)
 
 
 def event_dir(top_dir, ev):
+	"""<top_dir>/MMS<probe>/<field>/<event folder>."""
 	return os.path.join(top_dir, f'MMS{ev.probe}', ev.field, event_folder_name(ev.start, ev.end))
 
 
@@ -696,16 +700,18 @@ def write_event_csv(path, start, time_bins, mean_g, field, n_chan, layout):
 	time headers to hundredths. _probe_dataframe prints tenths while cells are
 	0.05 s apart, so every header would appear twice.
 
+	mean_g is the event's binned grid (time bin x channel) of mean power and
+	time_bins its time-bin edges in seconds from `start`.
+
 	Emptiness is decided against the fixed no-data marker, NOT against the
-	colour-scale floor. Those were the same number until the scale became a user
-	option; comparing to a user-chosen floor would silently change which rows the
-	CSV drops every time someone re-scaled a plot."""
-	p_cnt = (mean_g != empty_fill_for(field)).astype(int)
-	df = _probe_dataframe(t_bins=time_bins, mean=mean_g, p_cnt=p_cnt, st=start, n_chan=n_chan,
+	colour-scale floor: comparing to a user-chosen floor would change which rows
+	the CSV drops every time someone re-scaled a plot."""
+	has_data = (mean_g != empty_fill_for(field)).astype(int)
+	df = _probe_dataframe(t_bins=time_bins, mean=mean_g, p_cnt=has_data, st=start, n_chan=n_chan,
 	                      with_date=True, layout=layout)
-	keep = (p_cnt > 0).any(axis=1)                  # the drop_empty mask _probe_dataframe applies
-	left = np.asarray(time_bins[:mean_g.shape[0]], dtype=float)[keep]
-	labels = [label_ts(start + timedelta(seconds=float(t))) for t in left]
+	keep = (has_data > 0).any(axis=1)               # the drop_empty mask _probe_dataframe applies
+	kept_starts_s = np.asarray(time_bins[:mean_g.shape[0]], dtype=float)[keep]
+	labels = [label_ts(start + timedelta(seconds=float(t))) for t in kept_starts_s]
 	if layout == 'wide':
 		if df.shape[1] - 2 != len(labels):          # trailing max_power / min_power columns
 			raise RuntimeError('CSV time columns do not match the grid -- _probe_dataframe changed shape')
@@ -719,7 +725,8 @@ def write_event_csv(path, start, time_bins, mean_g, field, n_chan, layout):
 
 
 def _figure_title(fld):
-	units = (r'\frac{\text{nT}^2}{\text{Hz}}' if fld == 'B'
+	"""First title line of a spectrogram: the field magnitude, its PSD units and the FFT window."""
+	units =(r'\frac{\text{nT}^2}{\text{Hz}}' if fld == 'B'
 	         else r'\frac{\text{mV}^2}{\text{m}^2 \cdot \text{Hz}}')
 	return (fr'$|{fld}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
 	        fr'({PAD * 2:.3g} s window, $\Delta f = {int(1 / (PAD * 2))}$ Hz)')
@@ -728,31 +735,36 @@ def _figure_title(fld):
 def draw_event_png(path, plotter, ev, binned, fce=None):
 	"""One probe, one event. The panel is _draw_onto -- the look every other
 	spectrogram here has; only the frame around it lives here. Built on a bare
-	Figure (no pyplot), so it is safe off the main thread."""
-	mean_g, time_bins, ye, bins, n_chan, vmi, vma, dd_used = binned
+	Figure (no pyplot), so it is safe off the main thread. binned: the event's
+	8-tuple grid (see BinnedFfts)."""
+	mean_g, time_bins, channel_edges, bins, n_chan, vmin, vmax, display_dt = binned
 	fig = Figure(figsize=(CHUNK_FIG_W, 4.0), layout='constrained')
 	FigureCanvasAgg(fig)
 	ax = fig.subplots()
 	mappable = plotter._draw_onto(
-		ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye, bins=bins, n_chan=n_chan,
-		vmi=vmi, vma=vma, key=ev.field, pad=PAD, start=ev.start, display_dt=dd_used,
+		ax=ax, mean_g=mean_g, time_bins=time_bins, ye=channel_edges, bins=bins, n_chan=n_chan,
+		vmi=vmin, vma=vmax, key=ev.field, pad=PAD, start=ev.start, display_dt=display_dt,
 		is_top_row=False, is_bottom_row=True, is_left_col=True, probe=ev.probe, fce=fce,
 	)
 	if ev.duration_s > 0:
 		ax.set_xlim(0, ev.duration_s)
 	ax.set_xlabel(f'Seconds since {label_ts(ev.start)} UTC')
-	end_txt = label_ts(ev.end) if ev.end.date() != ev.start.date() else label_ts(ev.end)[11:]
-	fig.suptitle(f'{_figure_title(ev.field)}\n{label_ts(ev.start)} – {end_txt} UTC')
-	cbar = fig.colorbar(mappable, ax=ax, location='right', shrink=0.9)
-	cbar.formatter = FuncFormatter(lambda x, pos: f'{int(np.log10(x))}')
+	# The end label drops its date when the event ends on the day it starts.
+	end_label = label_ts(ev.end) if ev.end.date() != ev.start.date() else label_ts(ev.end)[11:]
+	fig.suptitle(f'{_figure_title(ev.field)}\n{label_ts(ev.start)} – {end_label} UTC')
+	colorbar = fig.colorbar(mappable, ax=ax, location='right', shrink=0.9)
+	colorbar.formatter = FuncFormatter(lambda x, pos: f'{int(np.log10(x))}')     # ticks show log10(power)
 	fig.savefig(path, dpi=150, bbox_inches='tight', format='png')     # format: path may be a .partial
 	return path
 
 
 class BinnedFfts:
-	"""Every window's binned FFT grid for one request, as prepare_export leaves it: the 8-tuple
-	ShortIntervalPlotter._bin_fft_files returns (or None: no FFT rows in the window), keyed by
-	(field, probe, start, end). `complete` is False when the computation was cancelled part way."""
+	"""Every window's binned FFT grid for one request, as prepare_export leaves it, keyed by
+	(field, probe, start, end). Each grid is the 8-tuple ShortIntervalPlotter._bin_fft_files returns
+	(mean_g: mean power per time bin x channel; time_bins: time-bin edges in s; ye: channel edges;
+	bins: the channels' upper edges in Hz; n_chan; vmi, vma: colour limits; display_dt: time-bin
+	width in s), or None when no FFT rows fell in the window. `complete` is False when the
+	computation was cancelled part way."""
 
 	def __init__(self):
 		self._grids = {}
@@ -799,12 +811,12 @@ def prepare_export(settings, events, log=print, extra_windows=None, cancelled=No
 	events are computed once and never raced (the file-level dedup prewarm
 	exists for; its job planning is the one used here).
 
-	The FFTs are binned in the workers (2026-11-23, Graham: "Get rid of the
-	binning scratch"): each file's spectra stay in its worker, which returns only
-	the cells they fall in for each window the file feeds (_bin_fft_job), and
-	those are folded here, in each window's file order, into the same grid
-	_bin_fft_files used to build from the file's pickle. Nothing is written to
-	disk. Returns the BinnedFfts (also kept for export_event / event_images).
+	The FFTs are binned in the workers: each file's spectra stay in its
+	worker, which returns only the cells they fall in for each window the file
+	feeds (_bin_fft_job), and those are folded here, in each window's file
+	order, into the same grid _bin_fft_files builds from the files' pickles.
+	Nothing is written to disk. Returns the BinnedFfts (also kept for
+	export_event / event_images).
 
 	extra_windows: optional {(field, probe): [(start, end, False), ...]} computed
 	in that same call -- the event images' windows (event_images.fft_windows),
@@ -824,14 +836,14 @@ def prepare_export(settings, events, log=print, extra_windows=None, cancelled=No
 	if swept:
 		log(f'Deleted {swept} partial file(s) a stopped earlier Run left in {settings.top_dir}.')
 	plotter = ShortIntervalPlotter(data_dir=DATA_DIR, pickle_root=PICKLE_ROOT)
-	for fld in fields_suffix(settings.fields):
-		plotter._write_bins_readme_for(bins_readme_dir=settings.top_dir, key=fld, pad=PAD,
+	for field in fields_suffix(settings.fields):
+		plotter._write_bins_readme_for(bins_readme_dir=settings.top_dir, key=field, pad=PAD,
 		                               lpf_lim=settings.lpf_hz, num_bins=NUM_BINS, step=STEP)
 	windows = {}
-	for ev in events:
-		windows.setdefault((ev.field, ev.probe), []).append((ev.start, ev.end, False))
-	for pair, extra in (extra_windows or {}).items():
-		windows.setdefault(pair, []).extend(extra)
+	for event in events:
+		windows.setdefault((event.field, event.probe), []).append((event.start, event.end, False))
+	for field_probe, more_windows in (extra_windows or {}).items():
+		windows.setdefault(field_probe, []).extend(more_windows)
 	store = BinnedFfts()
 	if windows:
 		log(f'Computing FFTs for {len(events)} event(s) ...')
@@ -847,55 +859,63 @@ def _bin_windows(settings, windows, store, cancelled=None, progress=None):
 	from short_interval import _FftGrid, _bin_fft_job
 	fft_jobs, _owner, _specs = _plan_fft_jobs(
 		DATA_DIR, PICKLE_ROOT,
-		[(field_spec(f)['sig_key'], p, PAD, settings.lpf_hz, w) for (f, p), w in windows.items()],
+		[(field_spec(field)['sig_key'], probe, PAD, settings.lpf_hz, field_windows)
+		 for (field, probe), field_windows in windows.items()],
 		step=STEP, download=False)
 	binning = BinSpec(lpf_lim=settings.lpf_hz, num_bins=NUM_BINS, display_dt=None)
 	bins, n_chan = ShortIntervalPlotter._analytic_log_bins(PAD, binning.lpf_lim, binning.num_bins)
-	grids, order, at, waiting, feeds = {}, {}, {}, {}, {}
+	# Per target id: its grid, its files in fold order, how many of them are folded in so far, and the
+	# partials that arrived ahead of their turn. target_ids maps a window to its id.
+	grids, file_order, n_folded, pending, target_ids = {}, {}, {}, {}, {}
 	targets = []                       # [(field, probe, start, end)], the target ids are indexes into it
-	for (f, p), wins in windows.items():
-		for st, ts, _stream in wins:
-			key = (f, p, st, ts)
-			if key in feeds:
+	for (field, probe), field_windows in windows.items():
+		for start, end, _stream in field_windows:
+			target = (field, probe, start, end)
+			if target in target_ids:
 				continue
-			feeds[key] = tid = len(targets)
-			targets.append(key)
-			# The files _bin_fft_files was given: the window's own discovery (_event_fft_paths), in its order,
-			# each one a job of this request
-			order[tid] = [fp for fp in _window_fft_paths(f, p, st, ts) if fp in fft_jobs]
-			grids[tid] = _FftGrid(f, PAD, st, ts, binning, STEP, bins, n_chan, scale=settings.scale_for(f))
-			at[tid], waiting[tid] = 0, {}
+			target_ids[target] = target_id = len(targets)
+			targets.append(target)
+			# The window's own files in discovery order (the order _bin_fft_files folds them in), each one
+			# a job of this request
+			file_order[target_id] = [fft_path for fft_path in _window_fft_paths(field, probe, start, end)
+			                         if fft_path in fft_jobs]
+			grids[target_id] = _FftGrid(field, PAD, start, end, binning, STEP, bins, n_chan,
+			                            scale=settings.scale_for(field))
+			n_folded[target_id], pending[target_id] = 0, {}
 	job_targets = {}
-	for tid, paths in order.items():
-		f, p, st, ts = targets[tid]
-		for fp in paths:
-			job_targets.setdefault(fp, []).append((tid, (f, PAD, st, ts, binning, STEP)))
+	for target_id, fft_paths in file_order.items():
+		field, probe, start, end = targets[target_id]
+		for fft_path in fft_paths:
+			job_targets.setdefault(fft_path, []).append((target_id, (field, PAD, start, end, binning, STEP)))
 
-	def finish(tid):
-		store.put(*targets[tid], grids.pop(tid).result())
+	def finish(target_id):
+		store.put(*targets[target_id], grids.pop(target_id).result())
 
-	for tid in list(order):
-		if not order[tid]:
-			finish(tid)
-	keys = [fp for fp in fft_jobs if fp in job_targets]
-	total, done = len(keys), 0
+	for target_id in list(file_order):
+		if not file_order[target_id]:
+			finish(target_id)
+	job_paths = [fft_path for fft_path in fft_jobs if fft_path in job_targets]
+	n_jobs, n_done = len(job_paths), 0
 	if progress is not None:
-		progress(0, total)
-	results = _pool_imap(_bin_fft_job, ((fft_jobs[fp], job_targets[fp]) for fp in keys), MAX_POOL_WORKERS,
-	                     'FFT computation', cancelled=cancelled)
-	for fp, parts in zip(keys, results):
-		for tid, _geom in job_targets[fp]:
-			waiting[tid][fp] = parts.get(tid)
-			paths = order[tid]
-			while at[tid] < len(paths) and paths[at[tid]] in waiting[tid]:
-				grids[tid].add_partial(waiting[tid].pop(paths[at[tid]]))
-				at[tid] += 1
-			if at[tid] == len(paths):
-				finish(tid)
-		done += 1
+		progress(0, n_jobs)
+	results = _pool_imap(_bin_fft_job, ((fft_jobs[fft_path], job_targets[fft_path]) for fft_path in job_paths),
+	                     MAX_POOL_WORKERS, 'FFT computation', cancelled=cancelled)
+	# Results come in job order, which need not be a window's file order. Floating-point sums depend on the
+	# order they are added in, so each window folds its partials strictly in its own file order: one that
+	# arrives early waits in `pending` until every file before it is folded.
+	for fft_path, partials in zip(job_paths, results):
+		for target_id, _geometry in job_targets[fft_path]:
+			pending[target_id][fft_path] = partials.get(target_id)
+			fft_paths = file_order[target_id]
+			while n_folded[target_id] < len(fft_paths) and fft_paths[n_folded[target_id]] in pending[target_id]:
+				grids[target_id].add_partial(pending[target_id].pop(fft_paths[n_folded[target_id]]))
+				n_folded[target_id] += 1
+			if n_folded[target_id] == len(fft_paths):
+				finish(target_id)
+		n_done += 1
 		if progress is not None:
-			progress(done, total)
-	store.complete = done == total
+			progress(n_done, n_jobs)
+	store.complete = n_done == n_jobs
 	return store
 
 
@@ -903,24 +923,23 @@ def _window_fft_paths(field, probe, start, end):
 	"""The FFT pickle path of every file covering [start, end] for (field, probe), in discovery order -- what
 	identifies a file's job in prewarm's planning (_plan_fft_jobs keys its jobs by it); none need exist."""
 	inst, mode = INSTRUMENTS[field]
-	return [_fft_pickle_path(pickle_root=PICKLE_ROOT, inst=inst, mode=mode, pad=PAD, file_time=ftime, probe=probe,
-	                         step=STEP)
-	        for ftime, _cdf in find_local_cdfs(DATA_DIR, inst, mode, start, end, probe=probe,
-	                                           pickle_root=PICKLE_ROOT,
-	                                           check=cdf_check(field, probe, pickle_root=PICKLE_ROOT))]
+	return [_fft_pickle_path(pickle_root=PICKLE_ROOT, inst=inst, mode=mode, pad=PAD, file_time=file_time,
+	                         probe=probe, step=STEP)
+	        for file_time, _cdf_path in find_local_cdfs(DATA_DIR, inst, mode, start, end, probe=probe,
+	                                                    pickle_root=PICKLE_ROOT,
+	                                                    check=cdf_check(field, probe, pickle_root=PICKLE_ROOT))]
 
 
 def _event_fft_paths(ev):
-	"""The FFT pickles covering this event.
+	"""The FFT pickles on disk that cover this event.
 
-	One cache serves every ceiling now: the pickles hold the full spectrum and
-	the ceiling is applied where the rows are binned, so changing the ceiling in
-	the UI no longer builds a second copy of the cache.
-
-	The export no longer reads pickles (prepare_export bins in the workers since
-	2026-11-23); kept for the scripts that still do.
+	The pickles hold the full spectrum and the frequency ceiling is applied
+	where the rows are binned, so one pickle serves every ceiling. The export
+	itself reads no pickles (prepare_export bins in the workers); this is for
+	the scripts that do.
 	"""
-	return [fp for fp in _window_fft_paths(ev.field, ev.probe, ev.start, ev.end) if os.path.exists(fp)]
+	return [fft_path for fft_path in _window_fft_paths(ev.field, ev.probe, ev.start, ev.end)
+	        if os.path.exists(fft_path)]
 
 
 def export_event(settings, ev, log=print, binned=None, cancelled=None):
@@ -941,33 +960,34 @@ def export_event(settings, ev, log=print, binned=None, cancelled=None):
 	if binned is None:
 		log(f'  {tag}: {NO_FFT_ROWS}')
 		return NO_FFT_ROWS
-	out = event_dir(settings.top_dir, ev)
-	os.makedirs(out, exist_ok=True)
-	# vmi/vma are the DISPLAY limits now, so the CSV cannot use them to tell an
-	# empty cell from a real one -- it is handed the field instead.
-	mean_g, time_bins, _ye, _bins, n_chan, _vmi, _vma, _dd = binned
+	out_dir = event_dir(settings.top_dir, ev)
+	os.makedirs(out_dir, exist_ok=True)
+	# vmi/vma are DISPLAY limits, so the CSV cannot use them to tell an empty
+	# cell from a real one -- it is handed the field instead.
+	mean_g, time_bins, _channel_edges, _bins, n_chan, _vmin, _vmax, _display_dt = binned
 	stop = cancelled or (lambda: False)
-	staged = []
+	staged = []                        # [(partial path, final path)]
 	try:
 		if settings.csv:
-			final = os.path.join(out, CSV_NAME)
-			staged.append((_partial(final), final))
+			final_path = os.path.join(out_dir, CSV_NAME)
+			staged.append((_partial(final_path), final_path))
 			write_event_csv(staged[-1][0], ev.start, time_bins, mean_g, ev.field, n_chan, settings.layout)
 		fce = None
 		if settings.graph and not stop():
 			if settings.fce:
 				fce = collect_fce(DATA_DIR, PICKLE_ROOT, ev.start, ev.end, probe=ev.probe, download=False)
-			final = os.path.join(out, PNG_NAME)
-			staged.append((_partial(final), final))
+			final_path = os.path.join(out_dir, PNG_NAME)
+			staged.append((_partial(final_path), final_path))
 			draw_event_png(staged[-1][0], plotter, ev, binned, fce)
 		if stop():
-			_drop_partials([p for p, _f in staged])
+			_drop_partials([partial_path for partial_path, _final_path in staged])
 			log(f'  {tag}: {DISCARDED}')
 			return DISCARDED
 		_commit_partials(staged)
 	except BaseException:
-		_drop_partials([p for p, _f in staged])
+		_drop_partials([partial_path for partial_path, _final_path in staged])
 		raise
+	# fce is (times_ns, fce_hz); no times means the event had no FGM samples.
 	outcome = WRITTEN_NO_FCE if settings.graph and settings.fce and fce[0].size == 0 else WRITTEN
-	log(f'  {tag}: {outcome} -> {out}')
+	log(f'  {tag}: {outcome} -> {out_dir}')
 	return outcome

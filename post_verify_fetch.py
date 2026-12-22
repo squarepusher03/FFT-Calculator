@@ -1,4 +1,4 @@
-"""Post-process verification's own downloads (post_verify.py), 2026-11-04.
+"""The post-process verifier's own downloads (used by post_verify.py).
 
 Shares no code with the app's downloader (cdaweb.py, acquisition.py): its own CDAWeb listing, its own choice of
 version, its own transfer and checks. So a fault in the app's download path cannot hide itself by giving the
@@ -10,7 +10,8 @@ verifier the same wrong file.
             (mms<p>/<inst>/brst/l2/<mode>/YYYY/MM/DD/<name>), written as .part and renamed only once its size is the
             listed size and it starts with the CDF magic number; up to ATTEMPTS tries per file
 
-The staging folder is post_verify's, never the app's CDF folder: the app's archive never sees these files.
+The staging folder belongs to post_verify, never to the app's CDF folder, so the app's archive never sees these
+files.
 """
 import json
 import os
@@ -45,72 +46,76 @@ def listing(probe, field, mode, t0, t1, timeout=180):
 	start stamp (the latest version), in stamp order."""
 	url = LIST_URL.format(ds=dataset(probe, field, mode), t0=t0.strftime('%Y%m%dT%H%M%SZ'),
 	                      t1=t1.strftime('%Y%m%dT%H%M%SZ'))
-	req = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': USER_AGENT})
+	request = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': USER_AGENT})
 	for attempt in range(ATTEMPTS):
 		try:
-			with urllib.request.urlopen(req, timeout=timeout) as r:
-				body = json.load(r)
+			with urllib.request.urlopen(request, timeout=timeout) as response:
+				body = json.load(response)
 			break
 		except Exception:  # noqa: BLE001 -- retried, then raised
 			if attempt == ATTEMPTS - 1:
 				raise
 			time.sleep(RETRY_WAIT_S)
 	latest = {}
-	for f in body.get('FileDescription') or []:
-		name = f['Name'].rsplit('/', 1)[-1]
+	for entry in body.get('FileDescription') or []:
+		name = entry['Name'].rsplit('/', 1)[-1]
 		if not name.endswith('.cdf'):
 			continue
-		st = stamp_of(name)
-		if st not in latest or name > latest[st]['name']:
-			latest[st] = {'name': name, 'url': f['Name'], 'size': int(f['Length']), 'stamp': st}
+		stamp = stamp_of(name)
+		# a stamp listed in several versions: keep the greatest name (the version suffix compared as text)
+		if stamp not in latest or name > latest[stamp]['name']:
+			latest[stamp] = {'name': name, 'url': entry['Name'], 'size': int(entry['Length']), 'stamp': stamp}
 	return [latest[k] for k in sorted(latest)]
 
 
 def local_path(stage, probe, field, mode, f):
-	st = f['stamp']
-	return os.path.join(stage, f'mms{probe}', INSTRUMENT[field], 'brst', 'l2', mode, f'{st:%Y}', f'{st:%m}',
-	                    f'{st:%d}', f['name'])
+	"""Where the listed file f is staged under the folder stage, in the app's folder layout."""
+	stamp = f['stamp']
+	return os.path.join(stage, f'mms{probe}', INSTRUMENT[field], 'brst', 'l2', mode, f'{stamp:%Y}', f'{stamp:%m}',
+	                    f'{stamp:%d}', f['name'])
 
 
-def _fetch_one(url, dst, size):
-	part = dst + '.part'
-	os.makedirs(os.path.dirname(dst), exist_ok=True)
-	req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
-	with urllib.request.urlopen(req, timeout=600) as r, open(part, 'wb') as fh:
+def _fetch_one(url, dest_path, size):
+	"""Download url to dest_path through a .part file, renamed into place only when its size and magic number are
+	right; a bad download is deleted and raises IOError."""
+	part_path = dest_path + '.part'
+	os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+	request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+	with urllib.request.urlopen(request, timeout=600) as response, open(part_path, 'wb') as fh:
 		while True:
-			b = r.read(1 << 20)
-			if not b:
+			chunk = response.read(1 << 20)
+			if not chunk:
 				break
-			fh.write(b)
-	with open(part, 'rb') as fh:
+			fh.write(chunk)
+	with open(part_path, 'rb') as fh:
 		magic = fh.read(4)
-	got = os.path.getsize(part)
-	if got != size or magic != CDF_MAGIC:
-		os.remove(part)
-		raise IOError(f'{os.path.basename(dst)}: {got} bytes against {size} listed, magic {magic!r}')
-	os.replace(part, dst)
+	n_bytes = os.path.getsize(part_path)
+	if n_bytes != size or magic != CDF_MAGIC:
+		os.remove(part_path)
+		raise IOError(f'{os.path.basename(dest_path)}: {n_bytes} bytes against {size} listed, magic {magic!r}')
+	os.replace(part_path, dest_path)
 
 
 def download(jobs, concurrent=8, cancelled=lambda: False, log=print):
-	"""jobs: [(url, dst, size)]. Each file is fetched unless dst already holds the listed size. Returns
-	{dst: error text} for the files that failed every attempt."""
+	"""jobs: [(url, dest_path, size)]. Each file is fetched unless dest_path already holds the listed size. Returns
+	{dest_path: error text} for the files that failed every attempt (or were cancelled)."""
 	failed = {}
 
 	def one(job):
-		url, dst, size = job
-		if os.path.exists(dst) and os.path.getsize(dst) == size:
+		url, dest_path, size = job
+		if os.path.exists(dest_path) and os.path.getsize(dest_path) == size:
 			return
 		for attempt in range(ATTEMPTS):
 			if cancelled():
-				failed[dst] = 'cancelled'
+				failed[dest_path] = 'cancelled'
 				return
 			try:
-				_fetch_one(url, dst, size)
+				_fetch_one(url, dest_path, size)
 				return
 			except Exception as exc:  # noqa: BLE001 -- retried, then reported
 				if attempt == ATTEMPTS - 1:
-					failed[dst] = f'{type(exc).__name__}: {exc}'
-					log(f'download failed after {ATTEMPTS} tries: {os.path.basename(dst)} ({exc})')
+					failed[dest_path] = f'{type(exc).__name__}: {exc}'
+					log(f'download failed after {ATTEMPTS} tries: {os.path.basename(dest_path)} ({exc})')
 				else:
 					time.sleep(RETRY_WAIT_S)
 

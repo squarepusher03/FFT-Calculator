@@ -3,13 +3,11 @@
 Three frozen dataclasses, split by WHAT EACH ONE INVALIDATES rather than by what
 it is nominally "about". That split is the whole point of grouping them:
 
-    FftSpec     decides the CONTENT of an FFT pickle.  Change any field and
-                every cached pickle written under the old meaning is wrong --
-                so adding a field here means bumping ffttest.FFT_PICKLE_VERSION
-                in the same commit, or stale entries stay readable and wrong.
+    FftSpec     decides the CONTENT of an FFT pickle.  A pickle written with
+                other values is wrong for this spec, so a new field here also
+                needs a bump of ffttest.FFT_PICKLE_VERSION.
     BinSpec     decides how already-computed rows are reduced for display and
-                export.  Touches no cache at all; change it as often as you
-                like, nothing is recomputed.
+                export.  Touches no pickle; changing it recomputes nothing.
     PowerScale  is purely visual: the colour-scale limits, nothing else.
 
 So "will this force a recompute?" is answerable by looking at which class the
@@ -35,16 +33,13 @@ except ImportError:                      # flat-path import (spectro on sys.path
 
 # What a binned cell holds when NO FFT row landed in it.
 #
-# Deliberately NOT part of PowerScale. It was historically the same number as
-# the colour-scale floor, which quietly made two unrelated things one: the
-# per-event CSV writer decides "did data land in this cell" by comparing against
-# it, so making the floor a user-facing display option would have silently
-# changed which CSV rows get dropped whenever someone re-scaled a plot. The
+# Kept out of PowerScale on purpose, although it equals the default colour
+# floor: the per-event CSV writer decides "did data land in this cell" by
+# comparing against it, so it must not move when someone re-scales a plot. The
 # marker is fixed here; the display range moves freely.
 EMPTY_FILL = {'B': 1e-6, 'E': 1e-4}
 
-# Colour-scale defaults per field -- the values the pipeline used when the range
-# was hardcoded, so leaving PowerScale alone reproduces today's images exactly.
+# Default colour-scale range (vmin, vmax) per field.
 _SCALE_DEFAULTS = {'B': (1e-6, 1e-2), 'E': (1e-4, 10.0)}
 
 
@@ -59,9 +54,9 @@ class FftSpec:
 
 	pad  -- half-window in seconds; the full window is 2*pad and Df = 1/(2*pad).
 	step -- spacing between window CENTRES, in seconds.
-	fs   -- the instrument's sample rate. SCM burst and EDP burst are both
-	        SAMPLE_RATE; see instrument_spec.BurstRate for why it is 8192 and
-	        not the 8191.887 the timestamps actually step at.
+	fs   -- the instrument's nominal sample rate in Hz (default: B's rate). See
+	        instrument_spec.BurstRate for why it is 8192 and not the 8191.887
+	        the timestamps actually step at.
 	"""
 	pad:  float = 0.25
 	step: float = 0.05
@@ -91,31 +86,24 @@ class FftSpec:
 		"""Highest frequency the snapped grid actually emits.
 
 		rfft tops out at fs/2, and _compute_file_ffts rounds every bin onto the
-		Df grid, so this is that grid's last row -- 4096 Hz at pad 0.25 and
-		fs 8192. It is the Nyquist row itself, which is why the highest ceiling
-		worth offering is one step BELOW it (see ceiling_max).
+		Df grid, so this is that grid's last row: the Nyquist row, 4096 Hz at
+		pad 0.25 and fs 8192.
 		"""
 		return int(round(self.nyquist / self.df) * self.df)
 
 	@property
 	def ceiling_max(self) -> int:
-		"""Highest usable frequency ceiling: the Nyquist row itself.
-
-		This stopped one step below the Nyquist row while _compute_file_ffts
-		doubled an even window's Nyquist bin -- excluding an overstated bin was
-		the right call then. That doubling is gone, so the row is ordinary
-		correctly-scaled data and there is no reason to withhold it.
-		"""
+		"""Highest usable frequency ceiling: the Nyquist row itself, which
+		_compute_file_ffts scales like every other row."""
 		return self.top_row_hz
 
 	@property
 	def cache_token(self) -> str:
-		"""Directory name identifying this spec's FFT cache.
+		"""Directory name identifying this spec's FFT pickles.
 
-		_full records that the pickle spans DC to Nyquist with no ceiling baked
-		in. It must never collapse to a bare pad{pad} -- that was the pre-ceiling
-		layout, and a truncated legacy entry would be indistinguishable from a
-		full-spectrum one on disk.
+		The _full suffix says the pickle spans DC to Nyquist with no frequency
+		ceiling applied. A bare pad{pad} folder held spectra cut at a ceiling,
+		so the two must never share a name.
 		"""
 		return f'pad{self.pad:.3f}_full'
 
@@ -161,10 +149,9 @@ class PowerScale:
 
 	@classmethod
 	def for_field(cls, key: str) -> 'PowerScale':
-		"""The default range for a field key -- what the pipeline used when this
-		range was hardcoded, so the defaults reproduce today's images."""
+		"""The default colour range for a field key ('B', 'Bz', 'E', 'Ex', ...)."""
 		return cls(*_SCALE_DEFAULTS[key[0]])
 
 	def as_tuple(self):
-		"""(vmin, vmax) -- for the call sites that still pass the pair around."""
+		"""(vmin, vmax), for callers that pass the pair around."""
 		return self.vmin, self.vmax

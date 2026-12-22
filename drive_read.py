@@ -1,26 +1,20 @@
 """Read one row of a SQLite table straight from the drive, past the Windows file cache.
 
-Why (2026-10-29/30): bytes read from E: through the Windows cache have twice come back wrong while the drive held the
-right ones (memory: project_validation_verdict_flips). The preprocessed archive replaces the CDFs it reads, so before
-a CDF is deleted its archive row must be checked against what the DRIVE holds, not a cached copy. Python's sqlite3
-always reads through the cache, so this reads the row's pages itself: the table's b-tree from its root page down to
-the row's leaf cell, then the cell's overflow chain, then the record's columns. All of it is SQLite's documented file
-format (https://www.sqlite.org/fileformat2.html), unchanged since 2004.
+Bytes read through the Windows cache can come back wrong while the drive holds the right ones. The preprocessed
+archive replaces the CDFs it was made from, so before a CDF is deleted its archive row must be checked against what
+the DRIVE holds, not a cached copy. Python's sqlite3 always reads through the cache, so this module reads the row's
+pages itself: the table's b-tree from its root page down to the row's leaf cell, then the cell's overflow chain, then
+the record's columns, all as SQLite's documented file format defines them (https://www.sqlite.org/fileformat2.html).
 
-Only the Windows venv can read past the cache (FILE_FLAG_NO_BUFFERING through ctypes). WSL reaches E: through the
-Windows cache whatever it asks for (O_DIRECT on /mnt/e is accepted but still served from the cache, measured
-2026-10-29), so off Windows this reads the file plainly: the walk is the same, the bytes may be cached ones.
-
-Measured on E: (venv, 20 real archive rows of 0.9-2.9 MB, E:/PlasmaCoop/cache_bypass_study_2026-10-30/): a row's
-drive read takes 15 ms median (6-196 ms). The prototype and its proof (every row of four test databases read both
-ways and compared, in WSL and in the venv) are _wsl_scratch/sqlite_drive_read.py.
+Only a native Windows Python can read past the cache (FILE_FLAG_NO_BUFFERING through ctypes). WSL reaches a Windows
+drive through the Windows cache whatever it asks for (O_DIRECT on /mnt/<drive> is accepted but still served from the
+cache), so off Windows this reads the file plainly: the walk is the same, the bytes may be cached ones.
 
 CALLER RULES
   - The database must hold the row in its MAIN file: in WAL mode, checkpoint first. Only the main file is read.
   - Keep a SQLite connection to the file open while calling. Opening an uncached handle while nothing else holds the
-    file open makes Windows drop the WHOLE file from its cache (measured 2026-10-30); with a cached handle open it
-    drops nothing.
-  - The root page comes from the caller's SQL, through the cache. Were it wrong, the walk could not end at a row
+    file open makes Windows drop the WHOLE file from its cache; with a cached handle open it drops nothing.
+  - The root page comes from the caller's SQL, through the cache. If it were wrong, the walk could not end at a row
     holding the expected bytes, so a wrong root cannot make a bad row pass.
 
 Stdlib only.
@@ -28,7 +22,7 @@ Stdlib only.
 import os
 import struct
 
-ALIGN = 4096                     # whole sectors on a 512-byte or a 4 KiB-sector drive alike (E: has 512 B sectors)
+ALIGN = 4096                     # whole sectors on a 512-byte or a 4 KiB-sector drive alike
 LOCK_BYTE = 0x40000000           # SQLite's lock-byte page holds no data; Windows locks bytes in it, refusing reads
 
 
@@ -147,41 +141,45 @@ def _first_at_or_above(p, first, ncell, rowid, interior):
 
 def _record(payload):
 	"""The column values of a record, in the table's column order: its header (its own length, then a serial type per
-	column), then the values."""
-	end, j = _varint(payload, 0)
-	types = []
-	while j < end:
-		t, j = _varint(payload, j)
-		types.append(t)
-	out, k = [], end
-	for t in types:
-		if t == 0:
-			out.append(None)
-		elif t <= 6:
-			w = (0, 1, 2, 3, 4, 6, 8)[t]
-			out.append(int.from_bytes(payload[k:k + w], 'big', signed=True))
-			k += w
-		elif t == 7:
-			out.append(struct.unpack('>d', payload[k:k + 8])[0])
-			k += 8
-		elif t in (8, 9):
-			out.append(t - 8)
-		elif t >= 12:
-			w = (t - 12) >> 1
-			v = bytes(payload[k:k + w])
-			out.append(v if t % 2 == 0 else v.decode('utf-8'))
-			k += w
+	column), then the values. Serial types: 0 NULL; 1-6 big-endian signed ints of 1, 2, 3, 4, 6 or 8 bytes; 7 a
+	big-endian float64; 8 and 9 the integers 0 and 1; even N >= 12 a blob of (N - 12) / 2 bytes; odd N >= 13 UTF-8
+	text of (N - 13) / 2 bytes."""
+	header_end, at = _varint(payload, 0)
+	serial_types = []
+	while at < header_end:
+		serial_type, at = _varint(payload, at)
+		serial_types.append(serial_type)
+	values, value_at = [], header_end
+	for serial_type in serial_types:
+		if serial_type == 0:
+			values.append(None)
+		elif serial_type <= 6:
+			width = (0, 1, 2, 3, 4, 6, 8)[serial_type]
+			values.append(int.from_bytes(payload[value_at:value_at + width], 'big', signed=True))
+			value_at += width
+		elif serial_type == 7:
+			values.append(struct.unpack('>d', payload[value_at:value_at + 8])[0])
+			value_at += 8
+		elif serial_type in (8, 9):
+			values.append(serial_type - 8)
+		elif serial_type >= 12:
+			width = (serial_type - 12) >> 1
+			raw = bytes(payload[value_at:value_at + width])
+			values.append(raw if serial_type % 2 == 0 else raw.decode('utf-8'))
+			value_at += width
 		else:
-			raise ValueError(f'serial type {t} is reserved')
-	if k != len(payload):
-		raise ValueError(f'the record holds {k} bytes, its cell says {len(payload)}')
-	return out
+			raise ValueError(f'serial type {serial_type} is reserved')
+	if value_at != len(payload):
+		raise ValueError(f'the record holds {value_at} bytes, its cell says {len(payload)}')
+	return values
 
 
 class _Db:
 	"""The pages of one database file, read through f."""
 
 	def __init__(self, f):
+		# the 100-byte file header: page size at 16 (1 means 65536), bytes reserved at each page's end at 20, text
+		# encoding at 56 (1 is UTF-8)
 		head = f.read(0, 100)
 		if head[:16] != b'SQLite format 3\x00':
 			raise ValueError(f'{f.path} is not a SQLite database')
@@ -202,50 +200,58 @@ class _Db:
 		"""A table leaf cell's payload: the part kept on its page, then its overflow pages, each the next one's number
 		and usable - 4 bytes. The overflow pages are read in runs: a row written at the end of the file has them one
 		after another, so its whole chain is usually one read."""
-		total, j = _varint(p, off)
-		j = _varint(p, j)[1]                                     # past the rowid
-		u = self.usable
-		x = u - 35
-		if total <= x:
-			return p[j:j + total]
-		m = (u - 12) * 32 // 255 - 23
-		k = m + (total - m) % (u - 4)
-		local = k if k <= x else m
-		parts, left, nxt = [p[j:j + local]], total - local, _u32(p, j + local)
-		run_first, run = 0, b''
-		for _ in range(left // (u - 4) + 1):
-			if nxt == 0:
+		total, payload_at = _varint(p, off)
+		payload_at = _varint(p, payload_at)[1]                   # past the rowid
+		# How much of the payload stays on the leaf page, as the file format defines it: all of it when it fits in
+		# max_local; else fill_local when that fits (it leaves every overflow page full), else min_local.
+		usable = self.usable
+		max_local = usable - 35
+		if total <= max_local:
+			return p[payload_at:payload_at + total]
+		min_local = (usable - 12) * 32 // 255 - 23
+		fill_local = min_local + (total - min_local) % (usable - 4)
+		local = fill_local if fill_local <= max_local else min_local
+		parts, left, next_page = [p[payload_at:payload_at + local]], total - local, _u32(p, payload_at + local)
+		run_first_page, run_bytes = 0, b''
+		for _ in range(left // (usable - 4) + 1):
+			if next_page == 0:
 				raise ValueError('the overflow chain ends before the payload does')
-			i = nxt - run_first
-			if not (run and 0 <= i < len(run) // self.size):
-				run_first, i, run = nxt, 0, self.pages(nxt, -(-left // (u - 4)))
-			q = run[i * self.size:(i + 1) * self.size]
-			take = min(left, u - 4)
-			parts.append(q[4:4 + take])
+			i = next_page - run_first_page
+			if not (run_bytes and 0 <= i < len(run_bytes) // self.size):
+				run_first_page, i, run_bytes = next_page, 0, self.pages(next_page, -(-left // (usable - 4)))
+			page = run_bytes[i * self.size:(i + 1) * self.size]
+			take = min(left, usable - 4)
+			parts.append(page[4:4 + take])
 			left -= take
-			nxt = _u32(q, 0)
+			next_page = _u32(page, 0)
 			if left == 0:
 				break
-		if left or nxt:
+		if left or next_page:
 			raise ValueError('the overflow chain does not end where the payload does')
 		return b''.join(parts)
 
 	def row(self, root, rowid):
-		"""The column values of rowid's row in the table b-tree whose root is page root."""
-		n = root
+		"""The column values of rowid's row in the table b-tree whose root is page root.
+
+		A b-tree page header: its type at byte 0 (0x0D a table leaf, 0x05 a table interior page), its cell count at
+		3, and on an interior page the right-most child's page number at 8. The cell pointers follow the header,
+		which is 8 bytes on a leaf and 12 on an interior page."""
+		page_no = root
 		for _ in range(64):
-			p = self.pages(n)
-			h = 100 if n == 1 else 0                             # page 1 starts with the file header
-			kind, ncell = p[h], _u16(p, h + 3)
-			if kind == 0x0D:                                     # a table leaf page
-				i = _first_at_or_above(p, h + 8, ncell, rowid, False)
-				if i == ncell or _key(p, h + 8 + 2 * i, False) != rowid:
-					raise KeyError(f'rowid {rowid} is not on its leaf page {n}')
-				return _record(self.payload(p, _u16(p, h + 8 + 2 * i)))
+			page = self.pages(page_no)
+			header_at = 100 if page_no == 1 else 0               # page 1 starts with the file header
+			kind, n_cells = page[header_at], _u16(page, header_at + 3)
+			if kind == 0x0D:
+				i = _first_at_or_above(page, header_at + 8, n_cells, rowid, False)
+				if i == n_cells or _key(page, header_at + 8 + 2 * i, False) != rowid:
+					raise KeyError(f'rowid {rowid} is not on its leaf page {page_no}')
+				return _record(self.payload(page, _u16(page, header_at + 8 + 2 * i)))
 			if kind != 0x05:
-				raise ValueError(f'page {n} is not a table b-tree page (type {kind:#x})')
-			i = _first_at_or_above(p, h + 12, ncell, rowid, True)  # an interior page: down the left child of the
-			n = _u32(p, h + 8) if i == ncell else _u32(p, _u16(p, h + 12 + 2 * i))  # first key >= rowid, else right
+				raise ValueError(f'page {page_no} is not a table b-tree page (type {kind:#x})')
+			# an interior page: go down the left child of the first key >= rowid, else the right-most child
+			i = _first_at_or_above(page, header_at + 12, n_cells, rowid, True)
+			page_no = (_u32(page, header_at + 8) if i == n_cells
+			           else _u32(page, _u16(page, header_at + 12 + 2 * i)))
 		raise ValueError('the b-tree is more than 64 pages deep')
 
 
@@ -260,22 +266,22 @@ def row(db_path, root, rowid):
 	"""The column values (table column order) of rowid's row in the table rooted at page root, as the drive holds the
 	database's main file. Raises KeyError when the main file has no such row, ValueError when its pages do not parse.
 	See CALLER RULES above."""
-	with DriveFile(db_path) as f:
-		return _Db(f).row(root, rowid)
+	with DriveFile(db_path) as fh:
+		return _Db(fh).row(root, rowid)
 
 
 def rows(db_path, root, rowids):
-	"""row() for several rows of one table through ONE uncached handle (the archive's batched store, 2026-11-03):
+	"""row() for several rows of one table through ONE uncached handle (for the archive's batched store):
 	{rowid: column values, or the KeyError / ValueError / OSError that reading that row raised}. Each row is walked
 	from the root and read from the drive by itself, exactly as row() reads it; only the open and the file header are
 	shared. Raises OSError when the file cannot be opened or its header read, ValueError when the header is not
 	SQLite's. Same CALLER RULES."""
-	out = {}
-	with DriveFile(db_path) as f:
-		db = _Db(f)
+	by_rowid = {}
+	with DriveFile(db_path) as fh:
+		db = _Db(fh)
 		for rowid in rowids:
 			try:
-				out[rowid] = db.row(root, rowid)
+				by_rowid[rowid] = db.row(root, rowid)
 			except (KeyError, ValueError, OSError) as exc:
-				out[rowid] = exc
-	return out
+				by_rowid[rowid] = exc
+	return by_rowid

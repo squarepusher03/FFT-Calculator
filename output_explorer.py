@@ -1,18 +1,11 @@
-"""The output explorer: the request folders as a file tree, with each event's post-process verification beside it
-(Graham, 2026-11-04: "it shouldn't be another 'app' with a UI, but rather we should have a file explorer kind of
-wrapper that looks through the folder it outputs too and shows it's post-process verification process. This file
-explorer should be useable while requests are in process").
+"""The output explorer: the request folders as a file tree, with each event's post-process verification beside it.
 
   tree    the folder as a tree, filled as folders are opened, the opened ones refreshed every REFRESH_MS. The
           Verification column shows each event folder's state from its request's verification/report.json
           (post_verify.py), and each probe and field folder a count; the request folder shows the verifier's state
-  pane    the differing files, and nothing else (Graham: "a list of each file that has differing rows, then allow
-          them to drop down into a list of each group of rows that differs along with the times (start & stop for
-          each group). This is only for conflicts and differing rows"): one entry per differing CSV, opening to its
-          groups of differing rows with their first and last times, and any event-level issue. Hidden until there
-          is a differing file, and closeable (Graham, 2026-11-04: "Keep the differing rows pane hidden; the pane
-          should be closeable and should only appear if there's a differing file"). Closed, it comes back when a
-          new differing file appears; the Differing files button opens it again meanwhile
+  pane    the differing files only: one entry per differing CSV, opening to its groups of differing rows with
+          their first and last times, and any event-level issue. Hidden until a file differs, and closeable.
+          Closed, it comes back when a new differing file appears; the Differing files button opens it meanwhile
 
 It only reads, so it can stay open while the app runs requests. Double-click opens a file, a conflict's batch
 folder, or a group's app CSV.
@@ -33,9 +26,9 @@ import post_verify as pv
 REFRESH_MS = 2000
 PATH_ROLE = Qt.UserRole
 KIND_ROLE = Qt.UserRole + 1
-DUMMY = '…'
+DUMMY = '…'          # placeholder child, so an unread folder still shows its expand arrow
 
-# state -> (text, colour)
+# state -> (text, colour). 'downloading' and 'computing' are what event_state shows for a queued event.
 LOOK = {
 	pv.WAITING: ('waiting for export', '#777777'),
 	pv.EXPORTED: ('queued', '#555555'),
@@ -53,6 +46,7 @@ DONE_STATES = (pv.CHECKED, pv.MATCHES, pv.DIFFERS, pv.UNVERIFIABLE, pv.NO_CSV, p
 
 
 def human(n):
+	"""A byte count as text: '512 B', '1.5 MB'."""
 	for unit in ('B', 'KB', 'MB', 'GB'):
 		if n < 1024 or unit == 'GB':
 			return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'
@@ -60,7 +54,7 @@ def human(n):
 
 
 class Statuses:
-	"""Each request folder's verification/status.json, re-read when it changes."""
+	"""Each request folder's verification/report.json, re-read only when its mtime changes."""
 
 	def __init__(self):
 		self._cache = {}
@@ -68,39 +62,39 @@ class Statuses:
 	def of(self, request_dir):
 		path = os.path.join(request_dir, pv.VERIFY_DIR, pv.REPORT)
 		try:
-			mtime = os.stat(path).st_mtime_ns
+			mtime_ns = os.stat(path).st_mtime_ns
 		except OSError:
 			return None
-		hit = self._cache.get(path)
-		if hit and hit[0] == mtime:
-			return hit[1]
-		data = pv.read_json(path)
-		if data is None:                      # being replaced this instant: keep the last one
-			return hit[1] if hit else None
-		self._cache[path] = (mtime, data)
-		return data
+		cached = self._cache.get(path)
+		if cached and cached[0] == mtime_ns:
+			return cached[1]
+		status = pv.read_json(path)
+		if status is None:                    # being replaced this instant: keep the last one
+			return cached[1] if cached else None
+		self._cache[path] = (mtime_ns, status)
+		return status
 
 
 def request_of(path, root):
 	"""The request folder holding path (the nearest folder at or above it with a verification folder), or None."""
-	p = os.path.abspath(path)
-	top = os.path.abspath(root)
+	folder = os.path.abspath(path)
+	root_dir = os.path.abspath(root)
 	while True:
-		if os.path.isdir(os.path.join(p, pv.VERIFY_DIR)):
-			return p
-		if p == top or os.path.dirname(p) == p:
+		if os.path.isdir(os.path.join(folder, pv.VERIFY_DIR)):
+			return folder
+		if folder == root_dir or os.path.dirname(folder) == folder:
 			return None
-		p = os.path.dirname(p)
+		folder = os.path.dirname(folder)
 
 
 def event_state(status, key):
 	"""An event's state as shown: a queued event shows its day's download or check while that runs."""
-	st = (status.get('events') or {}).get(key)
-	if not st:
+	entry = (status.get('events') or {}).get(key)
+	if not entry:
 		return None
-	state = st.get('state')
+	state = entry.get('state')
 	if state == pv.EXPORTED:
-		day = (st.get('start') or '')[:10]
+		day = (entry.get('start') or '')[:10]
 		day_state = (status.get('days') or {}).get(day)
 		if day_state == 'downloading':
 			return 'downloading'
@@ -118,26 +112,26 @@ class Explorer(QMainWindow):
 		self.root = ''
 		central = QWidget()
 		self.setCentralWidget(central)
-		col = QVBoxLayout(central)
-		bar = QHBoxLayout()
+		layout = QVBoxLayout(central)
+		top_bar = QHBoxLayout()
 		self.path_edit = QLineEdit()
 		self.path_edit.setReadOnly(True)
-		browse = QPushButton('Choose folder ...')
-		browse.clicked.connect(self._browse)
+		browse_btn = QPushButton('Choose folder ...')
+		browse_btn.clicked.connect(self._browse)
 		self.pane_btn = QPushButton('')
 		self.pane_btn.setStyleSheet('color: #B71C1C;')
 		self.pane_btn.clicked.connect(self._show_pane)
 		self.pane_btn.hide()
-		bar.addWidget(QLabel('Folder'))
-		bar.addWidget(self.path_edit, 1)
-		bar.addWidget(browse)
-		bar.addWidget(self.pane_btn)
-		col.addLayout(bar)
+		top_bar.addWidget(QLabel('Folder'))
+		top_bar.addWidget(self.path_edit, 1)
+		top_bar.addWidget(browse_btn)
+		top_bar.addWidget(self.pane_btn)
+		layout.addLayout(top_bar)
 		self.summary = QLabel('')
 		self.summary.setWordWrap(True)
-		col.addWidget(self.summary)
+		layout.addWidget(self.summary)
 
-		split = QSplitter(Qt.Horizontal)
+		splitter = QSplitter(Qt.Horizontal)
 		self.tree = QTreeWidget()
 		self.tree.setHeaderLabels(['Name', 'Verification', 'Size', 'Modified'])
 		self.tree.header().setSectionResizeMode(0, QHeaderView.Interactive)
@@ -145,34 +139,34 @@ class Explorer(QMainWindow):
 		self.tree.setColumnWidth(1, 210)
 		self.tree.itemExpanded.connect(self._expanded)
 		self.tree.itemDoubleClicked.connect(self._open_item)
-		split.addWidget(self.tree)
-		right = QWidget()
-		rcol = QVBoxLayout(right)
-		rcol.setContentsMargins(0, 0, 0, 0)
-		head = QHBoxLayout()
+		splitter.addWidget(self.tree)
+		pane = QWidget()
+		pane_layout = QVBoxLayout(pane)
+		pane_layout.setContentsMargins(0, 0, 0, 0)
+		pane_header = QHBoxLayout()
 		self.conflict_label = QLabel('Differing files')
-		close = QPushButton('\u2715')
-		close.setFixedWidth(28)
-		close.setToolTip('Close this pane. It opens again when another file differs, or from the Differing files '
-		                 'button.')
-		close.clicked.connect(self._close_pane)
-		head.addWidget(self.conflict_label, 1)
-		head.addWidget(close)
-		rcol.addLayout(head)
+		close_btn = QPushButton('\u2715')
+		close_btn.setFixedWidth(28)
+		close_btn.setToolTip('Close this pane. It opens again when another file differs, or from the Differing files '
+		                     'button.')
+		close_btn.clicked.connect(self._close_pane)
+		pane_header.addWidget(self.conflict_label, 1)
+		pane_header.addWidget(close_btn)
+		pane_layout.addLayout(pane_header)
 		self.conflicts = QTreeWidget()
 		self.conflicts.setHeaderLabels(['Differing CSV / rows', 'Rows', 'Detail'])
 		self.conflicts.setColumnWidth(0, 330)
 		self.conflicts.setColumnWidth(1, 50)
 		self.conflicts.itemDoubleClicked.connect(self._open_conflict)
-		rcol.addWidget(self.conflicts, 1)
-		split.addWidget(right)
-		split.setSizes([800, 500])
-		col.addWidget(split, 1)
-		self.pane = right
+		pane_layout.addWidget(self.conflicts, 1)
+		splitter.addWidget(pane)
+		splitter.setSizes([800, 500])
+		layout.addWidget(splitter, 1)
+		self.pane = pane
 		self.pane.hide()
-		self._closed_at = None          # how many differing files there were when the pane was closed
+		self._n_conflicts_when_closed = None   # set when the pane is closed; it reopens only past this count
 		self._n_conflicts = 0
-		self._conflict_sig = None
+		self._conflict_signature = None        # the conflicts the pane lists; None forces a rebuild
 		self.timer = QTimer(self)
 		self.timer.timeout.connect(self.refresh)
 		self.timer.start(REFRESH_MS)
@@ -191,7 +185,7 @@ class Explorer(QMainWindow):
 		self.root = os.path.normpath(folder)
 		self.path_edit.setText(self.root)
 		self.tree.clear()
-		self._conflict_sig = None
+		self._conflict_signature = None
 		top = self._make_item(self.tree.invisibleRootItem(), self.root, os.path.basename(self.root) or self.root)
 		top.setExpanded(True)
 		self.refresh()
@@ -210,39 +204,41 @@ class Explorer(QMainWindow):
 		self._sync_children(item)
 
 	def _sync_children(self, item):
+		"""Make a folder item's children match the folder on disk: folders first, then files, by name."""
 		path = item.data(0, PATH_ROLE)
 		try:
-			entries = sorted(os.scandir(path), key=lambda e: (not e.is_dir(), e.name.lower()))
+			entries = sorted(os.scandir(path), key=lambda entry: (not entry.is_dir(), entry.name.lower()))
 		except OSError:
 			entries = []
-		have = {}
+		shown = {}
 		for i in range(item.childCount() - 1, -1, -1):
-			ch = item.child(i)
-			p = ch.data(0, PATH_ROLE)
-			if p is None:
-				item.removeChild(ch)                 # the placeholder
+			child = item.child(i)
+			child_path = child.data(0, PATH_ROLE)
+			if child_path is None:
+				item.removeChild(child)              # the placeholder
 				continue
-			have[p] = ch
-		want = {e.path: e for e in entries}
-		for p, ch in list(have.items()):
-			if p not in want:
-				item.removeChild(ch)
-		for e in entries:
-			ch = have.get(e.path) or self._make_item(item, e.path, e.name)
-			if not e.is_dir():
+			shown[child_path] = child
+		on_disk = {entry.path: entry for entry in entries}
+		for child_path, child in list(shown.items()):
+			if child_path not in on_disk:
+				item.removeChild(child)
+		for entry in entries:
+			child = shown.get(entry.path) or self._make_item(item, entry.path, entry.name)
+			if not entry.is_dir():
 				try:
-					st = e.stat()
-					ch.setText(2, human(st.st_size))
-					ch.setText(3, datetime.fromtimestamp(st.st_mtime).strftime('%Y-%m-%d %H:%M:%S'))
+					stat = entry.stat()
+					child.setText(2, human(stat.st_size))
+					child.setText(3, datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M:%S'))
 				except OSError:
 					pass
 		item.sortChildren(0, Qt.AscendingOrder)
 
-	def _walk_open(self, item, out):
-		out.append(item)
+	def _walk_open(self, item, items):
+		"""Append item and, if it is expanded, every item below it that is showing."""
+		items.append(item)
 		if item.isExpanded():
 			for i in range(item.childCount()):
-				self._walk_open(item.child(i), out)
+				self._walk_open(item.child(i), items)
 
 	def refresh(self):
 		if not self.root:
@@ -252,49 +248,52 @@ class Explorer(QMainWindow):
 			return
 		items = []
 		self._walk_open(top, items)
-		for it in items:
-			if it.isExpanded() and it.data(0, KIND_ROLE) == 'dir':
-				self._sync_children(it)
+		for item in items:
+			if item.isExpanded() and item.data(0, KIND_ROLE) == 'dir':
+				self._sync_children(item)
+		# Walk again: the sync may have added or removed items.
 		items = []
 		self._walk_open(top, items)
-		for it in items:
-			self._label(it)
+		for item in items:
+			self._label(item)
 		self._refresh_conflicts()
 
 	def _label(self, item):
+		"""Fill a folder's Verification column: the request's state, an event's state, or a count of the events
+		below it."""
 		path = item.data(0, PATH_ROLE)
 		if not path or item.data(0, KIND_ROLE) != 'dir':
 			return
-		req = request_of(path, self.root)
-		status = self.statuses.of(req) if req else None
+		request_dir = request_of(path, self.root)
+		status = self.statuses.of(request_dir) if request_dir else None
 		if status is None:
 			item.setText(1, '')
 			return
-		rel = os.path.relpath(path, req).replace('\\', '/')
-		if rel == '.':
+		rel_path = os.path.relpath(path, request_dir).replace('\\', '/')
+		if rel_path == '.':
 			text = status.get('state', '')
-			ev = status.get('events') or {}
-			done = sum(1 for k in ev if event_state(status, k) in DONE_STATES)
-			bad = sum(1 for k in ev if event_state(status, k) == pv.DIFFERS)
-			text = f'{text}: {done}/{len(ev)} done' + (f', {bad} differ' if bad else '')
-			colour = '#B71C1C' if bad else ('#1B5E20' if status.get('state') == 'done' else '#1F5FA8')
+			events = status.get('events') or {}
+			n_done = sum(1 for key in events if event_state(status, key) in DONE_STATES)
+			n_differ = sum(1 for key in events if event_state(status, key) == pv.DIFFERS)
+			text = f'{text}: {n_done}/{len(events)} done' + (f', {n_differ} differ' if n_differ else '')
+			colour = '#B71C1C' if n_differ else ('#1B5E20' if status.get('state') == 'done' else '#1F5FA8')
 			self._paint(item, text, colour)
 			return
-		ev = status.get('events') or {}
-		if rel in ev:
-			state = event_state(status, rel)
+		events = status.get('events') or {}
+		if rel_path in events:
+			state = event_state(status, rel_path)
 			text, colour = LOOK.get(state, (state or '', '#555555'))
-			n = ev[rel].get('differing_rows')
-			if state == pv.DIFFERS and n:
-				text += f' ({n} rows)'
+			n_rows = events[rel_path].get('differing_rows')
+			if state == pv.DIFFERS and n_rows:
+				text += f' ({n_rows} rows)'
 			self._paint(item, text, colour)
 			return
-		under = [k for k in ev if k.startswith(rel + '/')]
-		if under:
-			done = sum(1 for k in under if event_state(status, k) in DONE_STATES)
-			bad = sum(1 for k in under if event_state(status, k) == pv.DIFFERS)
-			self._paint(item, f'{done}/{len(under)} done' + (f', {bad} differ' if bad else ''),
-			            '#B71C1C' if bad else ('#1B5E20' if done == len(under) else '#555555'))
+		events_below = [key for key in events if key.startswith(rel_path + '/')]
+		if events_below:
+			n_done = sum(1 for key in events_below if event_state(status, key) in DONE_STATES)
+			n_differ = sum(1 for key in events_below if event_state(status, key) == pv.DIFFERS)
+			self._paint(item, f'{n_done}/{len(events_below)} done' + (f', {n_differ} differ' if n_differ else ''),
+			            '#B71C1C' if n_differ else ('#1B5E20' if n_done == len(events_below) else '#555555'))
 		else:
 			item.setText(1, '')
 
@@ -308,80 +307,87 @@ class Explorer(QMainWindow):
 
 	def _requests(self):
 		"""Every request folder at or below the root, one level of nesting deep (root, or root/<request>)."""
-		out = []
+		request_dirs = []
 		if os.path.isdir(os.path.join(self.root, pv.VERIFY_DIR)):
-			out.append(self.root)
+			request_dirs.append(self.root)
 		try:
-			for e in os.scandir(self.root):
-				if e.is_dir() and os.path.isdir(os.path.join(e.path, pv.VERIFY_DIR)):
-					out.append(e.path)
+			for entry in os.scandir(self.root):
+				if entry.is_dir() and os.path.isdir(os.path.join(entry.path, pv.VERIFY_DIR)):
+					request_dirs.append(entry.path)
 		except OSError:
 			pass
-		return out
+		return request_dirs
 
 	def _refresh_conflicts(self):
-		reqs = self._requests()
-		rows, lines = [], []
-		for req in reqs:
-			status = self.statuses.of(req)
+		"""Rewrite the summary line per request and, when the conflicts have changed, the differing-files pane."""
+		request_dirs = self._requests()
+		conflict_rows, summary_lines = [], []
+		for request_dir in request_dirs:
+			status = self.statuses.of(request_dir)
 			if not status:
 				continue
-			t = status.get('totals') or {}
-			lines.append(f'{os.path.basename(req)}: {status.get("state")}. {t.get("days_checked", 0)} day(s) '
-			             f'checked, {t.get("csvs", 0)} CSV(s), {t.get("rows_recomputed", 0):,} rows recomputed, '
-			             f'{t.get("differing_events", 0)} differing; {status.get("staged_gb", 0):.2f} GB staged '
-			             f'(updated {status.get("updated", "")[11:]})')
-			for c in status.get('conflicts') or []:
-				rows.append((req, c))
-		self.summary.setText('\n'.join(lines) if lines else 'No post-process verification in this folder.')
-		self._n_conflicts = len(rows)
+			totals = status.get('totals') or {}
+			summary_lines.append(
+				f'{os.path.basename(request_dir)}: {status.get("state")}. {totals.get("days_checked", 0)} day(s) '
+				f'checked, {totals.get("csvs", 0)} CSV(s), {totals.get("rows_recomputed", 0):,} rows recomputed, '
+				f'{totals.get("differing_events", 0)} differing; {status.get("staged_gb", 0):.2f} GB staged '
+				f'(updated {status.get("updated", "")[11:]})')
+			for conflict in status.get('conflicts') or []:
+				conflict_rows.append((request_dir, conflict))
+		self.summary.setText('\n'.join(summary_lines) if summary_lines
+		                     else 'No post-process verification in this folder.')
+		self._n_conflicts = len(conflict_rows)
 		self._place_pane()
-		sig = tuple((r, c['event'], c.get('batch')) for r, c in rows)
-		if sig == self._conflict_sig:
+		# Rebuild the list only when the conflicts change: a rebuild collapses every entry the user opened.
+		signature = tuple((request_dir, conflict['event'], conflict.get('batch'))
+		                  for request_dir, conflict in conflict_rows)
+		if signature == self._conflict_signature:
 			return
-		self._conflict_sig = sig
+		self._conflict_signature = signature
 		self.conflicts.clear()
-		self.conflict_label.setText(f'Differing files: {len(rows)}')
-		for req, c in rows:
-			st = (self.statuses.of(req).get('events') or {}).get(c['event'], {})
-			name = f'MMS{st.get("probe", "?")} {st.get("field", "?")}  {c["event"].rsplit("/", 1)[-1]}'
-			n_rows = sum(g['rows'] for g in c.get('groups', []))
-			top = QTreeWidgetItem([name, str(n_rows), f'day {c.get("day", "")}'])
-			top.setData(0, PATH_ROLE, os.path.join(req, pv.VERIFY_DIR, c['folder']))
-			top.setForeground(0, QBrush(QColor('#B71C1C')))
-			self.conflicts.addTopLevelItem(top)
-			for g in c.get('groups', []):
-				kinds = ', '.join(f'{g[k]} {k}' for k in ('values', 'missing', 'extra') if g.get(k))
-				detail = kinds + (f'; max relative error {g["max_rel_err"]:.2e}' if g.get('max_rel_err') else '')
-				child = QTreeWidgetItem([f'{g["start"]}  →  {g["stop"]}', str(g['rows']), detail])
-				child.setData(0, PATH_ROLE, os.path.join(req, pv.VERIFY_DIR, c['folder'], 'app.csv'))
-				top.addChild(child)
-			for issue in c.get('issues', []):
+		self.conflict_label.setText(f'Differing files: {len(conflict_rows)}')
+		for request_dir, conflict in conflict_rows:
+			event_status = (self.statuses.of(request_dir).get('events') or {}).get(conflict['event'], {})
+			name = (f'MMS{event_status.get("probe", "?")} {event_status.get("field", "?")}  '
+			        f'{conflict["event"].rsplit("/", 1)[-1]}')
+			n_rows = sum(group['rows'] for group in conflict.get('groups', []))
+			csv_item = QTreeWidgetItem([name, str(n_rows), f'day {conflict.get("day", "")}'])
+			csv_item.setData(0, PATH_ROLE, os.path.join(request_dir, pv.VERIFY_DIR, conflict['folder']))
+			csv_item.setForeground(0, QBrush(QColor('#B71C1C')))
+			self.conflicts.addTopLevelItem(csv_item)
+			for group in conflict.get('groups', []):
+				kinds = ', '.join(f'{group[kind]} {kind}' for kind in ('values', 'missing', 'extra') if group.get(kind))
+				detail = kinds + (f'; max relative error {group["max_rel_err"]:.2e}' if group.get('max_rel_err')
+				                  else '')
+				child = QTreeWidgetItem([f'{group["start"]}  →  {group["stop"]}', str(group['rows']), detail])
+				child.setData(0, PATH_ROLE, os.path.join(request_dir, pv.VERIFY_DIR, conflict['folder'], 'app.csv'))
+				csv_item.addChild(child)
+			for issue in conflict.get('issues', []):
 				child = QTreeWidgetItem(['event issue', '', issue])
-				child.setData(0, PATH_ROLE, os.path.join(req, pv.VERIFY_DIR, pv.REPORT))
-				top.addChild(child)
+				child.setData(0, PATH_ROLE, os.path.join(request_dir, pv.VERIFY_DIR, pv.REPORT))
+				csv_item.addChild(child)
 
 	# -- the pane
 
 	def _place_pane(self):
 		"""Shown only while a differing file exists; once closed, it stays closed until another one appears."""
-		n = self._n_conflicts
-		if n == 0:
+		n_conflicts = self._n_conflicts
+		if n_conflicts == 0:
 			self.pane.hide()
-			self._closed_at = None
-		elif self._closed_at is None or n > self._closed_at:
-			self._closed_at = None
+			self._n_conflicts_when_closed = None
+		elif self._n_conflicts_when_closed is None or n_conflicts > self._n_conflicts_when_closed:
+			self._n_conflicts_when_closed = None
 			self.pane.show()
-		self.pane_btn.setText(f'Differing files ({n})')
-		self.pane_btn.setVisible(n > 0 and not self.pane.isVisible())
+		self.pane_btn.setText(f'Differing files ({n_conflicts})')
+		self.pane_btn.setVisible(n_conflicts > 0 and not self.pane.isVisible())
 
 	def _close_pane(self):
-		self._closed_at = self._n_conflicts
+		self._n_conflicts_when_closed = self._n_conflicts
 		self.pane.hide()
 		self._place_pane()
 
 	def _show_pane(self):
-		self._closed_at = None
+		self._n_conflicts_when_closed = None
 		self._place_pane()
 
 	# -- opening things
@@ -400,14 +406,14 @@ class Explorer(QMainWindow):
 def main(argv):
 	QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
 	app = QApplication(argv)
-	win = Explorer(argv[1] if len(argv) > 1 else '')
-	win.show()
+	window = Explorer(argv[1] if len(argv) > 1 else '')
+	window.show()
 	if len(argv) < 2:
-		win._browse()
+		window._browse()
 	return app.exec_()
 
 
 if __name__ == '__main__':
 	import instance_lock
-	instance_lock.take_or_exit('PlasmaCoop output explorer')   # the window's, when it started this; else its own
+	instance_lock.take_or_exit('PlasmaCoop output explorer')   # shares the window's lock when the window started it
 	sys.exit(main(sys.argv))

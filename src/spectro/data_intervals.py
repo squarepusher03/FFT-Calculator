@@ -1,17 +1,13 @@
 """
-Request-scoped CDF data-interval manifest.
+Data-interval manifests for one FFT request.
 
-When an FFT request is made over [st, ts], the data it actually draws from is a
-set of burst CDF files, each covering a contiguous interval. This module lists
-those intervals CHEAPLY: start/end come from the filename timestamps only, no
-CDF contents are read. So the manifest is available the instant a request is
-issued (before any FFT work) and can later drive a pick/filter step — choosing
-which intervals to actually process.
+A request over [st, ts] draws from a set of burst CDF files. This module lists
+the time intervals those files hold, merges them into bursts (physical events)
+and writes them to a plain-text manifest. Interval bounds come from the file
+names alone (cheap mode) or from callables the caller passes in, which read
+each file's times or good segments (resolver modes).
 
-Pure: stdlib only, no DataFrames, no CDF I/O. The expensive read of an
-interval's samples happens later, downstream, and only for intervals the caller
-keeps — i.e. we don't touch the heavy files until the last second, and nothing
-here grows worse than linear in the number of files in the request.
+Stdlib only: no DataFrames and no CDF I/O of its own.
 """
 from __future__ import annotations
 
@@ -32,20 +28,18 @@ class DataInterval(NamedTuple):
 
 
 class Burst(NamedTuple):
-    """One physical event — the merge of intervals with no real gap between.
+    """One physical event: the merge of intervals with no real gap between.
 
-    ``n_files`` is how many source files the burst was assembled from, which is
-    the only thing about the sources the manifest reports. The file names/paths
-    themselves are deliberately not carried: they made every manifest row
-    enormous (a week-long request's row ran to thousands of characters of
-    absolute Windows paths) while answering a question nobody asked of this
-    file — the manifest exists to say WHEN data was recorded and HOW MUCH went
-    into each span, not to re-list a directory.
+    ``n_files`` is how many distinct source files the burst was built from,
+    the only thing about the sources the manifest reports. The paths are not
+    carried: a long request's row would run to thousands of characters, and
+    the manifest exists to say WHEN data was recorded and HOW MUCH went into
+    each span, not to re-list a directory.
 
     ``recorded`` is how much of ``end - start`` actually holds the samples the
     row was built from. Once ``merge_bursts`` joins across a sub-threshold gap
-    (see its ``tol``), the row spans time that holds none of them — EDP's
-    quality flag drops ~2% of a burst in thousands of millisecond-scale holes —
+    (see its ``tol``), the row spans time that holds none of them (EDP's
+    quality flag drops ~2% of a burst in thousands of millisecond-scale holes),
     and ``end - start`` alone would silently claim it. In a manifest's used
     table those samples are the quality-good ones, so ``recorded`` is the good
     time and the file labels that column ``good``; in its recorded table they
@@ -65,11 +59,12 @@ class Burst(NamedTuple):
 
 
 def _file_time(path: str) -> Optional[datetime]:
-    m = _FNAME_RE.search(os.path.basename(path))
-    if not m:
+    """The start stamp in a burst CDF's file name, or None if it has none."""
+    match = _FNAME_RE.search(os.path.basename(path))
+    if not match:
         return None
     try:
-        return datetime.strptime(m.group(1), '%Y%m%d%H%M%S')
+        return datetime.strptime(match.group(1), '%Y%m%d%H%M%S')
     except ValueError:
         return None
 
@@ -90,13 +85,14 @@ def cdf_data_intervals(
 
     * ``start`` is the true first recorded sample E_start(file) (resolver mode)
       or the filename timestamp T(file) (cheap mode).
-    * ``end`` is ``min(E(file), start(next))`` — the true data end E(file), cut
-      over at the next file's TRUE start (resolver mode). Contiguous burst files
+    * ``end`` is ``min(E(file), start(next))``: the true data end E(file), cut
+      over at the next file's TRUE start (bounds mode). Contiguous burst files
       then tile with no dropped data; an overlap (E > start(next)) goes to the
-      next file (B wins, as ``_compute_file_ffts`` intends); a real inter-burst
-      gap (E < start(next)) ends at the data end E(file), so no part of an
-      interval ever covers a no-data span. (Using the whole-second filename
-      stamp here would wrongly discard up to ~1 s of real data per seam.)
+      next file, as in ``_compute_file_ffts``, whose windows stop at the next
+      file's start; a real inter-burst gap (E < start(next)) ends at the data
+      end E(file), so no part of an interval ever covers a no-data span. (The
+      whole-second filename stamp would discard up to ~1 s of real data per
+      seam.)
     * ``clip_start`` / ``clip_end`` trim every interval to the requested
       calculation window (e.g. the request's [st, ts]); intervals left empty by
       the trim are dropped. This removes any leading/trailing span that is
@@ -106,16 +102,16 @@ def cdf_data_intervals(
 
     Accuracy modes:
 
-    * ``bounds_resolver=None`` (cheap — no files opened): ``end`` falls back to
+    * ``bounds_resolver=None`` (cheap: no files opened): ``end`` falls back to
       T(next), which is only an UPPER BOUND on E(file). This does NOT guarantee
       gap-free intervals; use it for an instant first pass only.
     * ``bounds_resolver=fn``: ``fn(path) -> (start, end)`` reads the file's own
-      Epoch array (e.g. ``ffttest.cdf_time_bounds`` — first/last record only) to
+      Epoch array (e.g. ``ffttest.cdf_time_bounds``, first/last record only) to
       give the TRUE recorded bounds. Required for the gap-free guarantee above;
       only two records are read per file.
     * ``segments_resolver=fn``: ``fn(path) -> [(start, end), ...]``, one pair
       per contiguous span of data actually USED within that file (e.g.
-      ``ffttest._scm_good_segments`` — quality-good sample runs). Takes
+      ``ffttest._scm_good_segments``: quality-good sample runs). Takes
       precedence over ``bounds_resolver`` when given. Each returned pair
       becomes its own row, so a gap INSIDE a single file (data physically
       recorded but not used, e.g. quality-flagged bad) shows up as a real gap
@@ -126,13 +122,11 @@ def cdf_data_intervals(
       bounds are: every row is a file's own good data, so two overlapping
       files' rows overlap and ``merge_bursts`` takes their union, counting
       shared time once. Cutting at the next row's start (whichever file
-      that row came from) lost good data at overlapping seams: where the
-      newer file's first segment began before the older file's last one,
-      the newer segment was cut to milliseconds and the older one ended
-      with its file, so the newer file's good data after that end was in
-      no interval (2017-03-15 13:11:23.006-26.918, one event split in
-      two; found by post-process verification, fixed 2026-11-07, Graham:
-      "Fix the bug").
+      that row came from) would lose good data at an overlapping seam:
+      where the newer file's first segment begins before the older file's
+      last one, the newer segment would be cut to milliseconds while the
+      older one ends with its file, so the newer file's good data after
+      that end would be in no interval and the event would split in two.
     * ``min_run`` (segments mode only): segments that belong to a run spanning
       less than ``min_run`` are dropped before anything else -- see
       ``drop_short_runs``, which ``run_gap`` is passed to. None keeps every
@@ -140,51 +134,51 @@ def cdf_data_intervals(
     """
     if segments_resolver is not None:
         rows = []  # (start, end_or_None, path)
-        for p in cdf_paths:
-            for rstart, rend in segments_resolver(p):
-                if rstart is None:
+        for cdf_path in cdf_paths:
+            for row_start, row_end in segments_resolver(cdf_path):
+                if row_start is None:
                     continue
-                rows.append((rstart, rend, p))
+                rows.append((row_start, row_end, cdf_path))
         rows.sort(key=lambda r: r[0])
         if min_run is not None:
             rows = drop_short_runs(rows, min_run, run_gap)
     else:
-        parsed = []
-        for p in cdf_paths:
-            t = _file_time(p)
-            if t is not None:
-                parsed.append((t, p))
-        parsed.sort()
+        stamped = []
+        for cdf_path in cdf_paths:
+            name_time = _file_time(cdf_path)
+            if name_time is not None:
+                stamped.append((name_time, cdf_path))
+        stamped.sort()
 
         # Resolve each file's bounds first so the cutover can use the next
         # file's *true* start. Cheap mode keeps the filename stamp (start) and
         # leaves the end unknown (None) -> filled below from the next start.
         rows = []  # (start, end_or_None, path)
-        for t, p in parsed:
+        for name_time, cdf_path in stamped:
             if bounds_resolver is not None:
-                rstart, rend = bounds_resolver(p)
-                rows.append((rstart if rstart is not None else t, rend, p))
+                row_start, row_end = bounds_resolver(cdf_path)
+                rows.append((row_start if row_start is not None else name_time, row_end, cdf_path))
             else:
-                rows.append((t, None, p))
+                rows.append((name_time, None, cdf_path))
         rows.sort(key=lambda r: r[0])
 
     intervals = []
-    for i, (start, rend, p) in enumerate(rows):
+    for i, (start, row_end, cdf_path) in enumerate(rows):
         next_start = rows[i + 1][0] if i + 1 < len(rows) else None
-        if rend is None:
+        if row_end is None:
             # cheap mode: end is the next file's start (an upper bound), or fallback.
             end = next_start if next_start is not None else fallback_end
         elif segments_resolver is not None:
             # A segment is its file's own good data, kept whole: an overlap
             # with another file's segment is joined, not cut (see above).
-            end = rend
+            end = row_end
         elif next_start is not None:
             # Cut over at the next file's TRUE start: contiguous files tile with
-            # no dropped data; an overlap (rend > next_start) goes to the next
-            # file (B wins); a real gap (rend < next_start) ends at the data end.
-            end = min(rend, next_start)
+            # no dropped data; an overlap (row_end > next_start) goes to the next
+            # file; a real gap (row_end < next_start) ends at the data end.
+            end = min(row_end, next_start)
         else:
-            end = rend
+            end = row_end
 
         # Trim to the requested window: no leading/trailing recorded-but-unused
         # span. Intervals that fall entirely outside the window collapse and drop.
@@ -195,7 +189,7 @@ def cdf_data_intervals(
         if start is not None and end is not None and start >= end:
             continue
 
-        intervals.append(DataInterval(start, end, p))
+        intervals.append(DataInterval(start, end, cdf_path))
     return intervals
 
 
@@ -206,8 +200,8 @@ def drop_short_runs(rows: List[tuple], min_run: timedelta, run_gap: timedelta) -
     of contiguous good samples (one per sidecar run). A run is a chain of rows,
     each starting no later than ``run_gap`` after the chain's running end, so a
     run that a file boundary cuts in two, or that two overlapping files both
-    hold, is measured whole -- the same threshold inside a file and across a
-    seam. A chain holding a row with no end is kept: it cannot be measured.
+    hold, is judged whole -- the same threshold inside a file and across a
+    seam. A chain holding a row with no end is kept: its length is unknown.
 
     Callers pass the sample-count rule as a span: a run of n samples spans
     n - 1 sample periods (``ffttest.good_run_rule``). Rows come back in their
@@ -235,7 +229,7 @@ def drop_short_runs(rows: List[tuple], min_run: timedelta, run_gap: timedelta) -
 
 def merge_bursts(intervals: Iterable[DataInterval],
                  tol: timedelta = timedelta(0)) -> List[Burst]:
-    """Merge per-file intervals into contiguous bursts — one Burst per recording.
+    """Merge per-file intervals into contiguous bursts: one Burst per recording.
 
     Time-sorted intervals join into the same burst when the next one starts at
     or before the running end plus ``tol``, i.e. they overlap OR are within
@@ -248,33 +242,34 @@ def merge_bursts(intervals: Iterable[DataInterval],
     filename-only ends are upper bounds and will not merge correctly. Intervals
     with a missing start/end are skipped.
     """
-    ivs = sorted((iv for iv in intervals if iv.start is not None and iv.end is not None),
-                 key=lambda iv: iv.start)
+    bounded = sorted((interval for interval in intervals
+                      if interval.start is not None and interval.end is not None),
+                     key=lambda interval: interval.start)
     bursts: List[Burst] = []
-    seen: List[set] = []          # distinct source paths per burst, for the count
-    for iv in ivs:
-        if bursts and iv.start <= bursts[-1].end + tol:
-            b = bursts[-1]
-            seen[-1].add(iv.path)
+    paths_per_burst: List[set] = []          # distinct source paths per burst, for the count
+    for interval in bounded:
+        if bursts and interval.start <= bursts[-1].end + tol:
+            burst = bursts[-1]
+            paths_per_burst[-1].add(interval.path)
             # `recorded` accumulates each merged interval's own length, so it
             # counts only real samples; the gap that was just bridged is in
             # (end - start) but not here. Overlapping intervals are clamped to
             # the part past the running end so shared time is not counted twice.
-            new_end = max(b.end, iv.end)
-            gained = new_end - b.end if iv.start < b.end else iv.end - iv.start
-            bursts[-1] = Burst(b.start, new_end, len(seen[-1]),
-                               b.recorded_or_span + max(gained, timedelta(0)))
+            new_end = max(burst.end, interval.end)
+            gained = new_end - burst.end if interval.start < burst.end else interval.end - interval.start
+            bursts[-1] = Burst(burst.start, new_end, len(paths_per_burst[-1]),
+                               burst.recorded_or_span + max(gained, timedelta(0)))
         else:
-            seen.append({iv.path})
-            bursts.append(Burst(iv.start, iv.end, 1, iv.end - iv.start))
+            paths_per_burst.append({interval.path})
+            bursts.append(Burst(interval.start, interval.end, 1, interval.end - interval.start))
     return bursts
 
 
-# The two tables a manifest holds (Graham, 2026-09-30: "There should be two tables,
-# one for used aka good segments and one for recorded segments"): table name ->
-# (its seconds column, what its rows are). Each table opens with a
-# '# table<TAB>name<TAB>what' line so a reader can tell them apart; like every
-# header line it starts with '#', so a reader that skips comments skips it too.
+# The two tables a manifest holds, one for used (good) segments and one for
+# recorded segments: table name -> (its seconds column, what its rows are). Each
+# table opens with a '# table<TAB>name<TAB>what' line so a reader can tell them
+# apart; like every header line it starts with '#', so a reader that skips
+# comments skips it too.
 USED_TABLE = 'used'
 RECORDED_TABLE = 'recorded'
 _TABLES = {
@@ -283,14 +278,14 @@ _TABLES = {
 }
 
 
-def _write_table(f, table: str, bursts: Iterable[Burst]) -> None:
+def _write_table(fh, table: str, bursts: Iterable[Burst]) -> None:
     column, what = _TABLES[table]
-    f.write(f'# table\t{table}\t{what}\n')
-    f.write(f'# start\tend\tevent\t{column}\tn_files\n')
-    for b in bursts:
-        f.write(f'{b.start.isoformat(sep=" ")}\t{b.end.isoformat(sep=" ")}\t'
-                f'{(b.end - b.start).total_seconds():.3f}\t'
-                f'{b.recorded_or_span.total_seconds():.3f}\t{b.n_files}\n')
+    fh.write(f'# table\t{table}\t{what}\n')
+    fh.write(f'# start\tend\tevent\t{column}\tn_files\n')
+    for burst in bursts:
+        fh.write(f'{burst.start.isoformat(sep=" ")}\t{burst.end.isoformat(sep=" ")}\t'
+                 f'{(burst.end - burst.start).total_seconds():.3f}\t'
+                 f'{burst.recorded_or_span.total_seconds():.3f}\t{burst.n_files}\n')
 
 
 def write_burst_manifest(out_path: str, bursts: Iterable[Burst],
@@ -301,16 +296,15 @@ def write_burst_manifest(out_path: str, bursts: Iterable[Burst],
     (``recorded``) when given, each row
     ``start<TAB>end<TAB>event<TAB>seconds<TAB>n_files``.
 
-    Two tables because two different things are worth seeing (Graham,
-    2026-09-30): where good-quality data was used, and where the instrument
-    recorded at all. Measured on real days, the difference is at the edges and
-    inside the bursts: SCM flags the first and last 2 s of every burst, EDP flags
-    thousands of millisecond dropouts, and one EDP burst had its first 80 s
-    flagged. The used table's rows are built from good runs and its seconds
-    column is ``good``; the recorded table's rows are built from every recorded
-    sample and its column is ``recorded``. Both group at the same ``event_gap``.
+    Two tables because two different things are worth seeing: where
+    good-quality data was used, and where the instrument recorded at all. They
+    differ at the edges and inside the bursts: SCM flags the first and last 2 s
+    of every burst, and EDP flags thousands of millisecond dropouts. The used
+    table's rows are built from good runs and its seconds column is ``good``;
+    the recorded table's rows are built from every recorded sample and its
+    column is ``recorded``. Both group at the same ``event_gap``.
 
-    ``event`` is ``end - start`` — how long the physical event lasted. The
+    ``event`` is ``end - start``: how long the physical event lasted. The
     seconds column is how much of that actually holds the table's samples (see
     ``Burst``). In the used table they are equal for SCM, whose quality flag does
     not chatter inside a burst; for EDP ``good`` runs ~2% lower and the difference
@@ -321,19 +315,18 @@ def write_burst_manifest(out_path: str, bursts: Iterable[Burst],
     the gap between two rows is a real boundary or merely wider than the
     threshold, which makes every row ambiguous.
 
-    One row per contiguous burst. THE manifest format — there is no second
-    machine-vs-human split any more. It carries start AND end (so the gap
-    between consecutive rows is readable straight off the page, which is the
-    whole reason anyone opens one of these) AND the duration (so "how long was
-    this burst" needs no arithmetic). ``write_burst_manifest_readable`` below
-    is the legacy duration-only view, kept only for callers that opt into it.
+    One row per contiguous burst, carrying start AND end (so the gap between
+    consecutive rows can be read straight off the page) AND the duration (so
+    "how long was this burst" needs no arithmetic).
+    ``write_burst_manifest_readable`` below writes a duration-only view for
+    callers that ask for one.
 
     Timestamps use a space separator rather than ISO's ``T``: these files are
     read by a person first, and ``read_burst_manifest`` parses either.
 
     ``n_files`` is the count of distinct source files that went into that span,
-    and is the only source information written — see ``Burst`` for why the
-    paths themselves are not. Plain text (not a pickle), safe to write from any
+    and is the only source information written (see ``Burst`` for why the
+    paths themselves are not). Plain text (not a pickle), safe to write from any
     platform. Returns out_path.
 
     ``corrupted``, when given, is written as a trailing ``# corrupted`` section:
@@ -341,54 +334,51 @@ def write_burst_manifest(out_path: str, bursts: Iterable[Burst],
     row in this manifest says data IS here; without this section a file that
     never arrived is indistinguishable from data that was never taken, and the
     record of what is missing dies with the deleted file. Written as comments so
-    every existing reader — ``read_burst_manifest`` included — skips it
-    untouched.
+    every reader, ``read_burst_manifest`` included, skips it.
     """
     os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
-    with open(out_path, 'w') as f:
+    with open(out_path, 'w') as fh:
         if event_gap is not None:
-            f.write(f'# merged at event_gap = {event_gap.total_seconds():g} s; '
-                    f'durations in seconds\n')
+            fh.write(f'# merged at event_gap = {event_gap.total_seconds():g} s; '
+                     f'durations in seconds\n')
         else:
-            f.write('# durations in seconds\n')
-        _write_table(f, USED_TABLE, bursts)
+            fh.write('# durations in seconds\n')
+        _write_table(fh, USED_TABLE, bursts)
         if recorded is not None:
-            _write_table(f, RECORDED_TABLE, recorded)
+            _write_table(fh, RECORDED_TABLE, recorded)
         names = sorted(set(corrupted or ()))
         if names:
-            f.write(f'# corrupted: {len(names)} file(s) never downloaded intact, '
-                    f'so their data is absent from the rows above\n')
+            fh.write(f'# corrupted: {len(names)} file(s) never downloaded intact, '
+                     f'so their data is absent from the rows above\n')
             for name in names:
-                f.write(f'# corrupted\t{name}\n')
+                fh.write(f'# corrupted\t{name}\n')
     return out_path
 
 
 def write_burst_manifest_readable(out_path: str, bursts: Iterable[Burst]) -> str:
     """Write bursts human-readably: one row per contiguous burst as
-    ``start<TAB>duration<TAB>duration_seconds``.
+    ``start<TAB>duration<TAB>duration_seconds<TAB>n_files``.
 
-    Companion to ``write_burst_manifest`` for eyeballing a run's coverage —
-    each interval as its start time plus how long it lasted, rather than the
-    machine start/end triple. ``duration`` is ``H:MM:SS(.ffffff)`` (the
-    ``timedelta`` str form); ``duration_seconds`` repeats it as a plain float
-    for quick summing/sorting, and ``n_files`` carries the same count the
-    machine manifest reports. Same one-row-per-burst contract as the machine
-    writer. Returns out_path.
+    Companion to ``write_burst_manifest`` for eyeballing a run's coverage:
+    each interval as its start time plus how long it lasted, rather than
+    start and end. ``duration`` is ``H:MM:SS(.ffffff)`` (the ``timedelta`` str
+    form); ``duration_seconds`` repeats it as a plain float for quick
+    summing/sorting, and ``n_files`` carries the same count the main manifest
+    reports. Returns out_path.
     """
     os.makedirs(os.path.dirname(out_path) or '.', exist_ok=True)
-    with open(out_path, 'w') as f:
-        f.write('# start\tduration\tduration_seconds\tn_files\n')
-        for b in bursts:
-            dur = b.end - b.start
-            f.write(f'{b.start.isoformat(sep=" ")}\t{dur}\t'
-                    f'{dur.total_seconds():.3f}\t{b.n_files}\n')
+    with open(out_path, 'w') as fh:
+        fh.write('# start\tduration\tduration_seconds\tn_files\n')
+        for burst in bursts:
+            duration = burst.end - burst.start
+            fh.write(f'{burst.start.isoformat(sep=" ")}\t{duration}\t'
+                     f'{duration.total_seconds():.3f}\t{burst.n_files}\n')
     return out_path
 
 
 def read_corrupted_names(path: str) -> List[str]:
     """The basenames in a manifest's trailing ``# corrupted`` section, in file
-    order, or ``[]`` when it has none (every manifest written before the section
-    existed, and every run with nothing given up on).
+    order, or ``[]`` when it has none or cannot be read.
 
     The counterpart to ``write_burst_manifest``'s ``corrupted`` argument. Kept
     separate from ``read_burst_manifest`` so a caller that only wants coverage
@@ -396,8 +386,8 @@ def read_corrupted_names(path: str) -> List[str]:
     """
     names = []
     try:
-        with open(path) as f:
-            for line in f:
+        with open(path) as fh:
+            for line in fh:
                 parts = line.rstrip('\n').split('\t')
                 if len(parts) == 2 and parts[0] == '# corrupted':
                     names.append(parts[1])
@@ -407,41 +397,41 @@ def read_corrupted_names(path: str) -> List[str]:
 
 
 def read_burst_manifest(path: str, table: str = USED_TABLE) -> List[Burst]:
-    """Parse one table of a machine burst manifest (as written by
-    ``write_burst_manifest``) back into ``Burst`` objects — the inverse of that
-    writer. ``table`` is ``'used'`` (the default: the good segments every
-    earlier version wrote) or ``'recorded'``; a file without that table gives [].
+    """Parse one table of a burst manifest (as written by
+    ``write_burst_manifest``) back into ``Burst`` objects: the inverse of that
+    writer. ``table`` is ``'used'`` (the default, and the only table of a
+    one-table file) or ``'recorded'``; a file without that table gives [].
 
-    Used to derive the legacy duration-only view
-    (``write_burst_manifest_readable``) from an already-written manifest
-    without recomputing intervals. Blank lines and ``#`` header/comment lines
-    are skipped; a ``# table`` line switches which table the rows below it
-    belong to.
+    Lets the duration-only view (``write_burst_manifest_readable``) be built
+    from an already-written manifest without recomputing intervals. Blank
+    lines and ``#`` header/comment lines are skipped; a ``# table`` line
+    switches which table the rows below it belong to.
 
-    Reads every manifest shape, so files left on disk by earlier versions parse
-    alongside current ones:
+    Reads every manifest shape, so files of earlier format versions still on
+    disk parse alongside current ones:
 
-    * v5 (current): two tables, each ``start end event seconds n_files``.
-    * v4: ``start end event recorded n_files`` — count is the 5th column;
-      ``recorded`` (then the good time) is kept, ``event`` is derived and
+    * v5 and later (current): two tables, each
+      ``start end event seconds n_files``.
+    * v4: ``start end event recorded n_files``: count is the 5th column;
+      ``recorded`` (the good time) is kept, ``event`` is derived and
       ignored. Its rows are the used table: they were built from good runs.
-    * v3: ``start end duration_s n_files`` — count is the 4th column;
+    * v3: ``start end duration_s n_files``: count is the 4th column;
       ``recorded`` comes back None (that format did not track it).
-    * v1/v2: ``start end n_files`` — count is the 3rd column.
+    * v1/v2: ``start end n_files``: count is the 3rd column.
 
     Discriminated on column count, not on the header, so a headerless fragment
     still round-trips. A row missing its count entirely (or carrying a
     non-numeric one) yields a burst with a count of 0.
     """
     bursts: List[Burst] = []
-    current = USED_TABLE          # rows before any '# table' line: every pre-v5 file
-    with open(path) as f:
-        for line in f:
+    current_table = USED_TABLE    # rows before any '# table' line: one-table (pre-v5) files
+    with open(path) as fh:
+        for line in fh:
             line = line.rstrip('\n')
             if line.startswith('# table\t'):
-                current = line.split('\t')[1]
+                current_table = line.split('\t')[1]
                 continue
-            if not line or line.startswith('#') or current != table:
+            if not line or line.startswith('#') or current_table != table:
                 continue
             parts = line.split('\t')
             if len(parts) < 2:
@@ -465,49 +455,13 @@ def read_burst_manifest(path: str, table: str = USED_TABLE) -> List[Burst]:
     return bursts
 
 
-# Bump whenever write_burst_manifest's output shape/content changes in a way
-# that makes an existing file's format stale (new column, different
-# delimiter, changed rounding, a fix to cdf_data_intervals/merge_bursts
-# logic, etc). Embedded in the filename (not a sidecar like ffttest.py's
-# DATA_PICKLE_VERSION/FFT_PICKLE_VERSION) so a version bump produces a NEW
-# path instead of silently overwriting an old-format file in place, and
-# never gets mistaken for "up to date" by the mtime check below (a
-# different version is a different filename, so os.path.exists on the
-# current version's path is simply False until it's (re)computed once).
-MANIFEST_VERSION = 7   # 1->2: dropped the cdf_paths column; n_files is now distinct-file count
-                       # 2->3: added the duration_s column (start/end/duration_s/n_files) and
-                       #       switched timestamps to a space separator. The bump also retires
-                       #       every v2 file written before the B/E pickle-collision fix in
-                       #       ffttest.prewarm -- those reported EDP's good spans under SCM's
-                       #       name, and because write_request_manifest below skips any manifest
-                       #       newer than its source CDFs, a corrected rerun would otherwise have
-                       #       been a no-op that kept the bad file. A new version is a new
-                       #       filename, so v3 recomputed from scratch and the v2 files stayed
-                       #       put on disk for comparison rather than being deleted.
-                       # 3->4: rows are now physical EVENTS, merged across sub-threshold gaps
-                       #       (see the caller's event gap), not raw contiguous-sample runs.
-                       #       Columns renamed and extended to
-                       #       start/end/event/recorded/n_files so the merged-over dropout
-                       #       time stays visible instead of being absorbed into the span.
-                       # 4->5: two tables per file (Graham, 2026-09-30: "There should be two
-                       #       tables, one for used aka good segments and one for recorded
-                       #       segments"). The used table is the v4 rows unchanged, its seconds
-                       #       column renamed good; the recorded table groups every recorded
-                       #       sample, whatever its quality, at the same event gap. The bump
-                       #       also retires v4 files written before 2026-09-29's switch to the
-                       #       fine sidecar, whose content changed without a bump.
-                       # 5->6: the used table drops every good run of fewer than
-                       #       ffttest.MIN_GOOD_RUN_SAMPLES samples before grouping (Graham,
-                       #       2026-10-09: "Single digit numbers of samples do not count as
-                       #       events"), so an event edge no longer sits on one. A v5 table
-                       #       was cut under the old rule; the new filename keeps it from
-                       #       being read as current. The recorded table is unchanged.
-                       # 6->7: segments mode no longer cuts a segment at the next segment's
-                       #       start (2026-11-07, Graham: "Fix the bug"). At an overlapping
-                       #       CDF seam that cut lost the newer file's good data after the older
-                       #       file's end and split the event; both tables were affected (the
-                       #       recorded table uses segments mode too). A v6 file can hold a split
-                       #       event, so the new filename retires it.
+# The manifest format version, part of every manifest's file name. A bump gives
+# each request a new path, so a file written under an earlier version is never
+# read as current; the mtime check in write_request_manifest only sees new CDFs,
+# not a change of format or logic. Needed whenever the manifest's shape or
+# content changes, including a change to how cdf_data_intervals or merge_bursts
+# build the rows.
+MANIFEST_VERSION = 7
 
 
 def write_request_manifest(
@@ -531,14 +485,13 @@ def write_request_manifest(
 ) -> str:
     """Compute + write the burst manifest for one FFT request -- UNLESS an
     up-to-date one already exists, in which case this is a no-op that just
-    returns the existing path. Canonical entry point — every FFT computation
-    (long-interval ``gen_fft`` and short-interval ``ShortIntervalPlotter``)
-    should call this exactly once per request so a manifest always exists,
-    in the same place, in the same shape.
+    returns the existing path. The FFT paths (long-interval ``gen_fft`` and
+    short-interval ``ShortIntervalPlotter``) call it once per request, so a
+    manifest always exists, in the same place, in the same shape.
 
     Nested by probe and field (``inst``/``mode``) so requests for different
     fields or probes never collide on disk. The filename is STABLE for a
-    given (key, st, ts, pad, MANIFEST_VERSION) — no per-call timestamp — so
+    given (key, st, ts, pad, MANIFEST_VERSION), with no per-call timestamp, so
     re-running the same request is a cheap no-op unless one of:
 
     * MANIFEST_VERSION changed -- see its own comment. A version bump is a
@@ -551,7 +504,7 @@ def write_request_manifest(
       this needs no content diffing or stored file-list comparison.
 
     ``segments_resolver``, when given, takes precedence over
-    ``bounds_resolver`` — see ``cdf_data_intervals`` — so the manifest can
+    ``bounds_resolver`` (see ``cdf_data_intervals``), so the manifest can
     report sub-file gaps (e.g. quality-bad spans) instead of only gaps
     between files.
 
@@ -566,25 +519,25 @@ def write_request_manifest(
     only: a run too short to count is no part of an event, but the recorded
     table reports where the instrument recorded, whatever came of it.
 
-    This is the CACHE writer, and the version in the filename is what makes the
-    cache safe -- see MANIFEST_VERSION. Callers that also want a per-run copy
-    (e.g. a batch bundle filed by request) should copy the returned path, not
-    write here twice: a batch snapshot has nothing to be stale against, so it
-    carries no version.
+    This is the cached copy, and the version in the filename is what keeps it
+    safe -- see MANIFEST_VERSION. A caller that also wants a per-run copy
+    (e.g. a batch bundle filed by request) copies the returned path rather
+    than writing here twice: a batch snapshot has nothing to be stale against,
+    so it carries no version.
 
     Path: ``{manifest_root}/mms/{probe}/{inst}/{mode}/intervals/
     {key}_{st}_{ts}_pad{pad:g}_v{MANIFEST_VERSION}.txt``
     """
     cdf_paths = list(cdf_paths)
     out_dir = os.path.join(manifest_root, 'mms', str(probe), inst, mode, 'intervals')
-    fname = (f'{key}_{st:%Y%m%dT%H%M%S}_{ts:%Y%m%dT%H%M%S}_pad{pad:g}'
-             f'_v{MANIFEST_VERSION}.txt')
-    out_path = os.path.join(out_dir, fname)
+    file_name = (f'{key}_{st:%Y%m%dT%H%M%S}_{ts:%Y%m%dT%H%M%S}_pad{pad:g}'
+                 f'_v{MANIFEST_VERSION}.txt')
+    out_path = os.path.join(out_dir, file_name)
 
     if os.path.exists(out_path):
         manifest_mtime = os.path.getmtime(out_path)
         newest_cdf_mtime = max(
-            (os.path.getmtime(p) for p in cdf_paths if os.path.exists(p)),
+            (os.path.getmtime(cdf_path) for cdf_path in cdf_paths if os.path.exists(cdf_path)),
             default=0.0,
         )
         if newest_cdf_mtime <= manifest_mtime:

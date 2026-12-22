@@ -1,19 +1,14 @@
 r"""Independent check of the event export's CSVs: the method of post-process verification (post_verify.py).
 
-First written for the census as _wsl_scratch/csv_verify.py (Graham, 2026-10-07: "every chunk you should be verifying
-that the CSVs are accurate and if they are not, cancel the census"), moved into the app on 2026-11-04 (Graham:
-"Post-process verification should start acquisition during the acquisition stage of the whole request so that it can
-process the FFTs into CSVs then subsequently compare the CSVs to the actual output"). csv_verify.py now stands for
-this module. Given work_dir, verify_day writes its own CSV for every event it recomputes (verifier.csv: every row it
-expects, cells where it recomputed them) and compares that file with the app's (compare_csvs), which groups the
-rows that differ into runs with their first and last times. mode 'full' recomputes every row of every event.
+Given work_dir, verify_day writes its own CSV for every event it recomputes (verifier.csv: every row it expects,
+cells where it recomputed them) and compares that file with the app's (compare_csvs), which groups the rows that
+differ into runs with their first and last times. mode 'full' recomputes every row of every event.
 
 It shares no code with the app's FFT path: nothing is imported from ffttest, short_interval, event_export,
 fft_excel_export or spectro. From the raw CDFs and the method as documented it rebuilds what a CSV must hold:
 
   samples   the quality-good samples (SCM qf 'GGG'; EDP quality >= 2), times TT2000 -> UTC rounded to the
             microsecond -- checked against cdflib's own conversion on random samples of every file it reads
-            (read with cdflib since 2026-12-14; pycdf before)
   windows   centres every 0.05 s on each file's own grid, from max(its stamp, first good sample - pad), until
             min(the next file's stamp, last good sample + pad + step); a window [c - pad, c + pad] is computed only
             when it holds at least n_full good samples, n_full = min(fs * 2 pad, (2 pad) // mean step) with the
@@ -28,8 +23,10 @@ fft_excel_export or spectro. From the raw CDFs and the method as documented it r
   events    an unclipped event starts and ends on a good sample that counts, with no sample that counts within 1.5 s
             outside it. A good sample counts when its run holds at least MIN_RUN_SAMPLES (10) good samples; a run
             ends wherever a good sample is missing (the next sits over 1.5 periods on) and is counted across file
-            seams. Graham, 2026-10-09: "A lone good sample should never count since we're doing math that relies on
-            continuous data. Single digit numbers of samples do not count as events"
+            seams. A lone good sample, or a handful, never makes an event: the spectra need continuous data.
+
+The constants that restate an app rule (EVENT_GAP_S, JITTER_PERIODS, MIN_RUN_SAMPLES, RUN_GAP_PERIODS,
+MAX_DISPLAY_COLS) are written here again on purpose, so the check stays independent; each must match the app's.
 
 Per day:
   every CSV     structure: the header, row labels on the event's grid, inside it and increasing, every cell of a
@@ -58,13 +55,14 @@ import numpy as np
 
 REL_TOL = 1e-4
 ABS_FLOOR = 1e-12             # of the row's strongest cell: below it a difference is rounding noise (counted)
-EVENT_GAP_S = 1.5             # one event gap everywhere (ffttest.SEGMENT_GAP_SECONDS)
-JITTER_PERIODS = 1.5          # steps wider than this many periods are holes, not cadence
-MIN_RUN_SAMPLES = 10          # a run of fewer good samples never counts toward an event (Graham, 2026-10-09)
-RUN_GAP_PERIODS = 1.5         # a run ends where a good sample is missing: the next sits over this many periods on
-MAX_DISPLAY_COLS = 200_000    # a longer event's cells widen past the step (short_interval)
-MAX_VALUE_ROWS = 2000
-CONVERSION_PROBES = 32
+# The app's rules, restated here on purpose: each must equal the ffttest (or short_interval) constant named after it.
+EVENT_GAP_S = 1.5             # the event gap (SEGMENT_GAP_SECONDS)
+JITTER_PERIODS = 1.5          # steps wider than this many periods are holes, not cadence (CADENCE_JITTER_FACTOR)
+MIN_RUN_SAMPLES = 10          # a run of fewer good samples never counts toward an event (MIN_GOOD_RUN_SAMPLES)
+RUN_GAP_PERIODS = 1.5         # a run ends where the next good sample is over this many periods on (GOOD_RUN_GAP_FACTOR)
+MAX_DISPLAY_COLS = 200_000    # a longer event's cells widen past the step (short_interval.MAX_DISPLAY_COLS)
+MAX_VALUE_ROWS = 2000         # rows recomputed per event in mode 'sample'
+CONVERSION_PROBES = 32        # samples per file whose time conversion is checked against cdflib's (not spacecraft)
 NAME = re.compile(r'^mms([1-4])_(scm|edp)_brst_l2_(scb|schb|dce)_(\d{14})_v([\d.]+)\.cdf$')
 LABEL = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d\d$')
 EPOCH = datetime(1970, 1, 1)
@@ -79,39 +77,44 @@ class Unverifiable(Exception):
 
 def log_edges(pad, lpf_hz, num_bins):
 	"""Channel edges in Hz: the grid frequencies (multiples of 1/(2 pad), 0 shown as 1) walked down from the top,
-	each step dividing the index by lpf ** (1 / num_bins)."""
+	each step dividing the grid index by lpf_hz ** (1 / num_bins)."""
 	df = 1.0 / (2 * pad)
 	grid = sorted({int(round(k * df)) for k in range(int(lpf_hz / df) + 1)})
 	grid = [f for f in grid if 0 <= f <= lpf_hz]
 	grid = sorted({1 if f == 0 else f for f in grid})
 	factor = lpf_hz ** (1.0 / num_bins)
-	h, out = len(grid) - 1, []
-	while grid[h] >= df and h > 0:
-		out.append(grid[h])
-		h = int(h // factor)
-	out.append(grid[0])
-	return out[::-1]
+	index, edges = len(grid) - 1, []
+	while grid[index] >= df and index > 0:
+		edges.append(grid[index])
+		index = int(index // factor)
+	edges.append(grid[0])
+	return edges[::-1]
 
 
 def readme_edges(path):
+	"""The edges a bins README lists, or None when it lists none."""
 	with open(path, encoding='utf-8') as fh:
-		m = re.search(r'Bin edges \(Hz\): \[([\d, ]+)\]', fh.read())
-	return [int(x) for x in m.group(1).split(',')] if m else None
+		match = re.search(r'Bin edges \(Hz\): \[([\d, ]+)\]', fh.read())
+	return [int(x) for x in match.group(1).split(',')] if match else None
 
 
 def label_of(start, seconds):
+	"""The CSV row label of start + seconds: the time cut (not rounded) to the hundredth of a second."""
 	t = start + timedelta(seconds=float(seconds))
 	return f'{t:%Y-%m-%d %H:%M:%S}.{t.microsecond // 10_000:02d}'
 
 
 def ns_of(dt):
+	"""A naive UTC datetime as int nanoseconds since 1970 (whole microseconds)."""
 	return (dt - EPOCH) // timedelta(microseconds=1) * 1000
 
 
 def cell_width(start, end, step):
-	span = (end - start).total_seconds()
-	dt = max(step, span / MAX_DISPLAY_COLS) if span > 0 else step
-	return dt, int(math.floor(span / dt + 1e-9)) + 1
+	"""(cell width in s, number of cells) of an event's time grid: the step, widened so the event has at most
+	MAX_DISPLAY_COLS cells."""
+	span_s = (end - start).total_seconds()
+	dt = max(step, span_s / MAX_DISPLAY_COLS) if span_s > 0 else step
+	return dt, int(math.floor(span_s / dt + 1e-9)) + 1
 
 
 def psd(window_xyz, fs):
@@ -119,36 +122,37 @@ def psd(window_xyz, fs):
 
 	The magnitude and its mean are taken in float32, the CDF's own precision, adding the squares z, y, x in that
 	order as the pipeline does. That fixes the input to the last bit, which the DC channel needs: with the mean
-	removed it is a near-cancellation, and one float32 ulp of difference in |B| moved it by up to 30% (measured,
-	2026-10-07). Every other channel agrees to ~1e-6 either way."""
+	removed it is a near-cancellation, so one float32 ulp of difference in |B| can move it by tens of percent.
+	Every other channel agrees to ~1e-6 either way."""
 	from scipy.signal import periodogram
 	x, y, z = window_xyz
-	mag = np.sqrt(z * z + y * y + x * x)
-	mag = mag - np.mean(mag)
-	n = len(mag)
-	return periodogram(mag.astype(np.float64), fs=fs, window=np.hanning(n), detrend=False,
+	magnitude = np.sqrt(z * z + y * y + x * x)
+	magnitude = magnitude - np.mean(magnitude)
+	n_samples = len(magnitude)
+	return periodogram(magnitude.astype(np.float64), fs=fs, window=np.hanning(n_samples), detrend=False,
 	                   return_onesided=True, scaling='density')
 
 
 def channel_means(fft_list, edges, lpf_hz, pad):
-	"""Mean power per channel over every (frequency, power) of the FFTs given."""
+	"""Mean power per channel over every (frequency, power) of the FFTs given; NaN where nothing landed."""
 	df = 1.0 / (2 * pad)
 	sums, counts = np.zeros(len(edges)), np.zeros(len(edges))
-	for f, p in fft_list:
-		snapped = (np.round(f / df) * df).astype(int)
+	for frequencies_hz, power in fft_list:
+		snapped = (np.round(frequencies_hz / df) * df).astype(int)
 		keep = (snapped >= 0) & (snapped <= lpf_hz)
-		snapped, p = snapped[keep], p[keep]
-		snapped[snapped == 0] = 1
-		ch = np.searchsorted(edges, snapped, side='left')
-		ok = ch < len(edges)
-		sums += np.bincount(ch[ok], weights=p[ok], minlength=len(edges))
-		counts += np.bincount(ch[ok], minlength=len(edges))
+		snapped, power = snapped[keep], power[keep]
+		snapped[snapped == 0] = 1                                  # DC is shown as 1 Hz (a log axis has no 0)
+		channel = np.searchsorted(edges, snapped, side='left')     # channel i holds (edges[i - 1], edges[i]]
+		in_range = channel < len(edges)
+		sums += np.bincount(channel[in_range], weights=power[in_range], minlength=len(edges))
+		counts += np.bincount(channel[in_range], minlength=len(edges))
 	return np.where(counts > 0, sums / np.maximum(counts, 1), np.nan)
 
 
 # ---------------------------------------------------------------------------- reading the CDFs
 
 def variables(field, probe, mode):
+	"""(epoch, data, quality) variable names of a B (SCM) or E (EDP) burst CDF."""
 	if field == 'B':
 		return 'Epoch', f'mms{probe}_scm_acb_gse_{mode}_brst_l2', f'mms{probe}_scm_qf_scm123_{mode}_brst_l2'
 	return (f'mms{probe}_edp_epoch_brst_l2', f'mms{probe}_edp_dce_gse_brst_l2',
@@ -156,10 +160,10 @@ def variables(field, probe, mode):
 
 
 def read_cdf(path, names):
-	"""{name: every record} of a CDF, read with cdflib (pure Python, so any path Windows can hold works; spacepy's
-	C library could not open a path outside the ANSI code page: 2026-12-14), the file's MD5 checksum verified as
-	the C library verified it, on a handle closed before this returns. TT2000 comes back as int64, CHAR as bytes.
-	The verifier's own read: nothing from the app's cdf_file."""
+	"""{name: every record} of a CDF, read with cdflib, the file's MD5 checksum verified, on a handle closed before
+	this returns (so the file can be moved or deleted at once on Windows). cdflib is pure Python, so it opens any
+	path Windows can hold; a C CDF library opens paths through the ANSI code page and fails outside it. TT2000 comes
+	back as int64, CHAR as bytes. The verifier's own read: nothing from the app's cdf_file."""
 	import cdflib
 	failure = None
 	try:
@@ -168,23 +172,25 @@ def read_cdf(path, names):
 		failure = f'{type(exc).__name__}: {exc}'
 	if failure is not None:
 		raise OSError(f'cannot open {os.path.basename(path)}: {failure}')
-	decode = cdf._read_data
+	cdflib_read_data = cdf._read_data
 
 	def read_data(byte_stream, data_type, num_recs, num_elems, dimensions=None):
-		# One string per record (SCM's qf): its bytes, not cdflib's string-by-string decode (0.4 s a file).
+		# One string per record (SCM's qf), data types 51/52 (CDF_CHAR/CDF_UCHAR): returned as raw bytes, much
+		# faster than cdflib's string-by-string decode.
 		if data_type in (51, 52) and dimensions is not None and len(dimensions) == 0:
 			return np.frombuffer(byte_stream, dtype=f'S{num_elems}', count=num_recs)
-		return decode(byte_stream, data_type, num_recs, num_elems, dimensions)
+		return cdflib_read_data(byte_stream, data_type, num_recs, num_elems, dimensions)
 
-	cdf._read_data = read_data          # cdflib 1.3.6, pinned in installer/requirements.lock.txt
+	# patches a cdflib 1.3.6 internal: the version is pinned in installer/requirements.lock.txt
+	cdf._read_data = read_data
 	try:
-		out = {}
+		records = {}
 		for name in names:
-			vi = cdf.varinq(name)
-			n, dims = int(vi.Last_Rec) + 1, tuple(int(d) for d in (vi.Dim_Sizes or ()))
-			a = np.asarray(cdf.varget(name)) if n else np.empty((0,) + dims)
-			out[name] = a.reshape((n,) + dims)          # one record keeps its record axis too
-		return out
+			var_info = cdf.varinq(name)
+			n_records, dims = int(var_info.Last_Rec) + 1, tuple(int(d) for d in (var_info.Dim_Sizes or ()))
+			values = np.asarray(cdf.varget(name)) if n_records else np.empty((0,) + dims)
+			records[name] = values.reshape((n_records,) + dims)          # one record keeps its record axis too
+		return records
 	finally:
 		cdf._f.close()
 
@@ -196,49 +202,51 @@ def _cdflib_utc_ns(raw):
 
 
 def utc_ns(raw, rng):
-	"""Every sample's UTC time in int64 ns, rounded half up to the microsecond (as pycdf rounded and the app
-	rounds). Between leap seconds UTC is TT2000 plus a constant, a whole number of milliseconds (J2000 is
-	11:58:55.816 UTC); cdflib's own conversion of the first and the last sample gives it, and its conversion of
-	random samples checks the result."""
+	"""Every sample's UTC time in int64 ns, rounded half up to the microsecond (as the app rounds). Between leap
+	seconds UTC is TT2000 plus a constant, a whole number of milliseconds (J2000 is 11:58:55.816 UTC); cdflib's own
+	conversion of the first and the last sample gives it, and its conversion of random samples (picked with rng, a
+	random.Random) checks the result."""
 	raw = np.asarray(raw, dtype=np.int64)
 	if raw.size == 0:
 		return raw
-	ends = _cdflib_utc_ns(raw[[0, -1]])
-	k0, k1 = (int(round((int(e) - int(r)) / 1e6)) * 1_000_000 for e, r in zip(ends, raw[[0, -1]]))
-	if k0 != k1:
+	ends_ns = _cdflib_utc_ns(raw[[0, -1]])
+	offset_first_ns, offset_last_ns = (int(round((int(e) - int(r)) / 1e6)) * 1_000_000
+	                                   for e, r in zip(ends_ns, raw[[0, -1]]))
+	if offset_first_ns != offset_last_ns:
 		raise Unverifiable('a leap second inside the file')
-	out = ((raw + k0 + 500) // 1000) * 1000
-	probes = np.array(rng.sample(range(raw.size), min(CONVERSION_PROBES, raw.size)), dtype=np.int64)
-	if probes.size:
-		check = (_cdflib_utc_ns(raw[probes]) + 500) // 1000 * 1000
-		bad = np.flatnonzero(check != out[probes])
-		if bad.size:
-			raise AssertionError(f'time conversion disagrees with cdflib at record {int(probes[bad[0]])}')
-	return out
+	utc = ((raw + offset_first_ns + 500) // 1000) * 1000
+	spot_checks = np.array(rng.sample(range(raw.size), min(CONVERSION_PROBES, raw.size)), dtype=np.int64)
+	if spot_checks.size:
+		expected = (_cdflib_utc_ns(raw[spot_checks]) + 500) // 1000 * 1000
+		mismatches = np.flatnonzero(expected != utc[spot_checks])
+		if mismatches.size:
+			raise AssertionError(f'time conversion disagrees with cdflib at record {int(spot_checks[mismatches[0]])}')
+	return utc
 
 
 class FileData:
-	"""One CDF's good samples: times (int64 ns), x, y, z (float32), plus its stamp."""
+	"""One CDF's good samples: times (int64 ns), x, y, z (float32), plus its stamp. rng: a random.Random for
+	utc_ns's spot checks."""
 
 	def __init__(self, path, field, probe, mode, rng):
 		self.path, self.name = path, os.path.basename(path)
 		self.stamp_ns = ns_of(datetime.strptime(NAME.match(self.name).group(4), '%Y%m%d%H%M%S'))
-		epoch_var, data_var, q_var = variables(field, probe, mode)
-		v = read_cdf(path, (epoch_var, data_var, q_var))
-		t = utc_ns(v[epoch_var], rng)
+		epoch_var, data_var, quality_var = variables(field, probe, mode)
+		records = read_cdf(path, (epoch_var, data_var, quality_var))
+		times_ns = utc_ns(records[epoch_var], rng)
 		if field == 'B':
-			good = v[q_var] == b'GGG'
+			good = records[quality_var] == b'GGG'          # SCM: 'G' (good) for each of its three coils
 		else:
-			good = v[q_var] >= 2
-		data = v[data_var]
-		self.t = t[good]
+			good = records[quality_var] >= 2               # EDP: a quality flag of 2 or more is good
+		data = records[data_var]
+		self.t = times_ns[good]
 		self.xyz = data[good].astype(np.float32, copy=False)
 		self.n_good = int(good.sum())
 
 
 def day_listing(data_dir, inst, mode, probe, first_day, last_day):
 	"""{stamp_ns: [paths]} of the CDFs on disk for one probe and mode, first_day..last_day."""
-	out, day = {}, first_day
+	paths_by_stamp, day = {}, first_day
 	while day <= last_day:
 		folder = os.path.join(data_dir, f'mms{probe}', inst, 'brst', 'l2', mode, f'{day:%Y}', f'{day:%m}', f'{day:%d}')
 		try:
@@ -246,12 +254,12 @@ def day_listing(data_dir, inst, mode, probe, first_day, last_day):
 		except FileNotFoundError:
 			names = []
 		for name in names:
-			m = NAME.match(name)
-			if m and m.group(3) == mode and int(m.group(1)) == probe:
-				stamp = ns_of(datetime.strptime(m.group(4), '%Y%m%d%H%M%S'))
-				out.setdefault(stamp, []).append(os.path.join(folder, name))
+			match = NAME.match(name)
+			if match and match.group(3) == mode and int(match.group(1)) == probe:
+				stamp_ns = ns_of(datetime.strptime(match.group(4), '%Y%m%d%H%M%S'))
+				paths_by_stamp.setdefault(stamp_ns, []).append(os.path.join(folder, name))
 		day += timedelta(days=1)
-	return out
+	return paths_by_stamp
 
 
 # ---------------------------------------------------------------------------- one CSV
@@ -263,10 +271,10 @@ def read_csv(path):
 		rows = list(csv.reader(fh))
 	header, body = rows[0], rows[1:]
 	if header and header[0] != 'time_utc' and header[-2:] == ['max_power', 'min_power']:
-		labels = header[1:]
-		names = [r[0] for r in body]
-		tall = [[labels[j]] + [r[1 + j] for r in body] for j in range(len(labels))]
-		return ['time_utc'] + names, tall
+		labels = header[1:]                            # the time labels, then max_power and min_power
+		bin_names = [row[0] for row in body]
+		tall = [[labels[j]] + [row[1 + j] for row in body] for j in range(len(labels))]
+		return ['time_utc'] + bin_names, tall
 	return header, body
 
 
@@ -277,36 +285,37 @@ def structure(ev, path, edges, step):
 	n_chan = len(edges)
 	if header != ['time_utc'] + [f'bin_{i}' for i in range(n_chan)]:
 		return [f'header {header[:3]}... is not time_utc + bin_0..bin_{n_chan - 1}'], {}
-	if len(rows) < 3 or [r[0] for r in rows[-2:]] != ['max_power', 'min_power']:
+	if len(rows) < 3 or [row[0] for row in rows[-2:]] != ['max_power', 'min_power']:
 		return ['no data rows, or the max_power/min_power rows are missing'], {}
 	dt, n_time = cell_width(ev['start'], ev['end'], step)
-	cells, last_k = {}, -1
-	for r in rows[:-2]:
-		if len(r) != n_chan + 1 or not LABEL.match(r[0]):
-			problems.append(f'malformed row {r[:2]}')
+	cells, last_cell = {}, -1
+	for row in rows[:-2]:
+		if len(row) != n_chan + 1 or not LABEL.match(row[0]):
+			problems.append(f'malformed row {row[:2]}')
 			continue
-		label_t = datetime.strptime(r[0], '%Y-%m-%d %H:%M:%S.%f')
-		k = int(round(((label_t - ev['start']).total_seconds() + 0.005) / dt))
-		if not 0 <= k < n_time or label_of(ev['start'], k * dt) != r[0]:
-			problems.append(f'row {r[0]} is not on the event\'s {dt:g} s grid inside it')
+		label_t = datetime.strptime(row[0], '%Y-%m-%d %H:%M:%S.%f')
+		# a label is cut to 0.01 s, so half of that goes back on before rounding to the cell
+		cell = int(round(((label_t - ev['start']).total_seconds() + 0.005) / dt))
+		if not 0 <= cell < n_time or label_of(ev['start'], cell * dt) != row[0]:
+			problems.append(f'row {row[0]} is not on the event\'s {dt:g} s grid inside it')
 			continue
-		if k <= last_k:
-			problems.append(f'row {r[0]} does not come after the row before it')
+		if cell <= last_cell:
+			problems.append(f'row {row[0]} does not come after the row before it')
 			continue
-		last_k = k
+		last_cell = cell
 		try:
-			vals = [float(v) for v in r[1:]]
+			values = [float(v) for v in row[1:]]
 		except ValueError:
-			problems.append(f'row {r[0]} has a blank or non-number cell')
+			problems.append(f'row {row[0]} has a blank or non-number cell')
 			continue
-		if not all(math.isfinite(v) and v > 0 for v in vals):
-			problems.append(f'row {r[0]} has a cell that is not a positive finite number')
+		if not all(math.isfinite(v) and v > 0 for v in values):
+			problems.append(f'row {row[0]} has a cell that is not a positive finite number')
 			continue
-		cells[k] = vals
+		cells[cell] = values
 	if cells:
-		cols = np.array(list(cells.values()))
-		for name, want in (('max_power', cols.max(axis=0)), ('min_power', cols.min(axis=0))):
-			got = next(r for r in rows[-2:] if r[0] == name)
+		table = np.array(list(cells.values()))
+		for name, want in (('max_power', table.max(axis=0)), ('min_power', table.min(axis=0))):
+			got = next(row for row in rows[-2:] if row[0] == name)
 			try:
 				got = np.array([float(v) for v in got[1:]])
 			except ValueError:
@@ -319,7 +328,8 @@ def structure(ev, path, edges, step):
 
 def recompute(ev, cells, files, edges, lpf_hz, pad, step, fs, rnd, out, earlier_unloaded=False, collect=None,
               max_rows=MAX_VALUE_ROWS):
-	"""Compare one event's CSV rows with the recomputation. Appends to out['failures']; fills counters.
+	"""Compare one event's CSV rows with the recomputation. Appends to out['failures'] (out: the day's report) and
+	fills its counters; returns (rows recomputed, worst relative error). rnd picks the rows past max_rows.
 
 	files: {stamp_ns: FileData} in stamp order, from the file before the event's first through the file after its
 	last, so every file the event touches has its neighbours. earlier_unloaded: the listing has files before the
@@ -340,104 +350,111 @@ def recompute(ev, cells, files, edges, lpf_hz, pad, step, fs, rnd, out, earlier_
 	stamps = sorted(files)
 	by_cell = {}                                   # cell -> [(file, lo, hi, exists, borrowed, unknown)]
 	for i, stamp in enumerate(stamps):
-		fd = files[stamp]
-		if fd.t.size == 0:
+		this_file = files[stamp]
+		if this_file.t.size == 0:
 			continue
-		prev = files[stamps[i - 1]] if i > 0 else None
-		nxt = files[stamps[i + 1]] if i + 1 < len(stamps) else None
-		d = np.diff(fd.t)
-		d = d[d <= JITTER_PERIODS * 1e9 / fs]
-		n_full = min(n_expected, int((2 * pad_ns) // d.mean())) if d.size else n_expected
-		s = max(fd.stamp_ns, int(fd.t[0]) - pad_ns)
-		e = int(fd.t[-1]) + pad_ns + step_ns
-		if nxt is not None:
-			e = min(nxt.stamp_ns, e)
-		j0 = max(0, -(-(start_ns - s) // step_ns))
-		j1 = (min(e, end_ns + 1) - s + step_ns - 1) // step_ns
+		prev_file = files[stamps[i - 1]] if i > 0 else None
+		next_file = files[stamps[i + 1]] if i + 1 < len(stamps) else None
+		# n_full: the good samples a full window holds, at the file's mean cadence with its holes left out
+		steps_ns = np.diff(this_file.t)
+		steps_ns = steps_ns[steps_ns <= JITTER_PERIODS * 1e9 / fs]
+		n_full = min(n_expected, int((2 * pad_ns) // steps_ns.mean())) if steps_ns.size else n_expected
+		# this file's window centres: a step apart from grid_start_ns, and before grid_end_ns
+		grid_start_ns = max(this_file.stamp_ns, int(this_file.t[0]) - pad_ns)
+		grid_end_ns = int(this_file.t[-1]) + pad_ns + step_ns
+		if next_file is not None:
+			grid_end_ns = min(next_file.stamp_ns, grid_end_ns)
+		# the grid indices of the centres inside the event (-(-a // b) is a / b rounded up)
+		j0 = max(0, -(-(start_ns - grid_start_ns) // step_ns))
+		j1 = (min(grid_end_ns, end_ns + 1) - grid_start_ns + step_ns - 1) // step_ns
 		if j1 <= j0:
 			continue
-		c = s + np.arange(j0, j1, dtype=np.int64) * step_ns
-		c = c[(c >= start_ns) & (c <= end_ns) & (c < e)]
-		if c.size == 0:
+		centres_ns = grid_start_ns + np.arange(j0, j1, dtype=np.int64) * step_ns
+		centres_ns = centres_ns[(centres_ns >= start_ns) & (centres_ns <= end_ns) & (centres_ns < grid_end_ns)]
+		if centres_ns.size == 0:
 			continue
-		lo = np.searchsorted(fd.t, c - pad_ns, side='left')
-		hi = np.searchsorted(fd.t, c + pad_ns, side='right')
-		n = hi - lo
-		head = c - pad_ns < fd.t[0]
-		back = np.zeros(c.size, dtype=np.int64)
-		unknown = np.zeros(c.size, dtype=bool)
-		if prev is not None and prev.t.size:
-			back = np.where(head, np.searchsorted(prev.t, fd.t[0], side='left')
-			                - np.searchsorted(prev.t, c - pad_ns, side='left'), 0)
-		elif prev is None and i == 0 and earlier_unloaded:
-			unknown = head & (n < n_full)
-		fwd = np.zeros(c.size, dtype=np.int64)
-		if nxt is not None and nxt.t.size:
-			last_in = fd.t[np.maximum(hi - 1, 0)]
-			reach = nxt.stamp_ns <= c + pad_ns
-			fwd = np.where(reach, np.searchsorted(nxt.t, c + pad_ns, side='right')
-			               - np.searchsorted(nxt.t, last_in, side='right'), 0)
-		have = n + np.minimum(back, np.maximum(n_full - n, 0))
-		have = have + np.minimum(fwd, np.maximum(n_full - have, 0))
-		exists = (n > 0) & (have >= n_full)
-		borrowed = exists & (n < n_full)
-		ix = np.floor(((c - start_ns) / 1e9) / dt + 1e-9).astype(np.int64)
-		for q in range(c.size):
-			by_cell.setdefault(int(ix[q]), []).append((fd, int(lo[q]), int(hi[q]), bool(exists[q]),
-			                                          bool(borrowed[q]), bool(unknown[q])))
-	slots = seam = 0
+		lo = np.searchsorted(this_file.t, centres_ns - pad_ns, side='left')
+		hi = np.searchsorted(this_file.t, centres_ns + pad_ns, side='right')
+		n_own = hi - lo
+		starts_before_file = centres_ns - pad_ns < this_file.t[0]
+		# n_back: the previous file's samples in [c - pad, this file's first sample)
+		n_back = np.zeros(centres_ns.size, dtype=np.int64)
+		unknown = np.zeros(centres_ns.size, dtype=bool)
+		if prev_file is not None and prev_file.t.size:
+			n_back = np.where(starts_before_file, np.searchsorted(prev_file.t, this_file.t[0], side='left')
+			                  - np.searchsorted(prev_file.t, centres_ns - pad_ns, side='left'), 0)
+		elif prev_file is None and i == 0 and earlier_unloaded:
+			unknown = starts_before_file & (n_own < n_full)
+		# n_forward: the next file's samples after the window's last own sample, up to c + pad
+		n_forward = np.zeros(centres_ns.size, dtype=np.int64)
+		if next_file is not None and next_file.t.size:
+			last_own_ns = this_file.t[np.maximum(hi - 1, 0)]
+			reaches_next = next_file.stamp_ns <= centres_ns + pad_ns
+			n_forward = np.where(reaches_next, np.searchsorted(next_file.t, centres_ns + pad_ns, side='right')
+			                     - np.searchsorted(next_file.t, last_own_ns, side='right'), 0)
+		# borrow from the previous file first, then the next, only as many as the window still lacks
+		n_have = n_own + np.minimum(n_back, np.maximum(n_full - n_own, 0))
+		n_have = n_have + np.minimum(n_forward, np.maximum(n_full - n_have, 0))
+		exists = (n_own > 0) & (n_have >= n_full)
+		borrowed = exists & (n_own < n_full)
+		cell_index = np.floor(((centres_ns - start_ns) / 1e9) / dt + 1e-9).astype(np.int64)
+		for j in range(centres_ns.size):
+			by_cell.setdefault(int(cell_index[j]), []).append((this_file, int(lo[j]), int(hi[j]), bool(exists[j]),
+			                                                   bool(borrowed[j]), bool(unknown[j])))
+	n_slots = n_seam = 0
 	value_cells = []
-	for k in range(n_time):
-		entries = by_cell.get(k, [])
-		if any(e[5] for e in entries):
-			seam += 1
+	for cell in range(n_time):
+		entries = by_cell.get(cell, [])
+		if any(entry[5] for entry in entries):
+			n_seam += 1
 			if collect is not None:
-				collect['unknown'].add(k)
+				collect['unknown'].add(cell)
 			continue
-		slots += 1
-		want = any(e[3] for e in entries)
+		n_slots += 1
+		want = any(entry[3] for entry in entries)
 		if collect is not None:
 			if want:
-				collect['exists'].add(k)
-				if any(e[4] for e in entries):
-					seam += 1                              # exists by borrowing: not recomputed
+				collect['exists'].add(cell)
+				if any(entry[4] for entry in entries):
+					n_seam += 1                            # exists by borrowing: not recomputed
 				else:
-					value_cells.append(k)
+					value_cells.append(cell)
 			continue
-		if want != (k in cells):
-			out['failures'].append(f'{tag(ev)}: cell {label_of(ev["start"], k * dt)} '
+		if want != (cell in cells):
+			out['failures'].append(f'{tag(ev)}: cell {label_of(ev["start"], cell * dt)} '
 			                       + ('has no row, but a window there holds a full set of good samples'
 			                          if want else 'has a row, but no window there holds a full set of good samples'))
-		elif want and not any(e[4] for e in entries):
-			value_cells.append(k)
+		elif want and not any(entry[4] for entry in entries):
+			value_cells.append(cell)
 		elif want:
-			seam += 1                                  # exists by borrowing: not recomputed
-	out['slots_checked'] += slots
-	out['seam_slots'] += seam
+			n_seam += 1                                # exists by borrowing: not recomputed
+	out['slots_checked'] += n_slots
+	out['seam_slots'] += n_seam
 	if max_rows is not None and len(value_cells) > max_rows:
 		value_cells = sorted(rnd.sample(value_cells, max_rows))
 	worst = 0.0
-	for k in value_cells:
-		ffts = [psd((fd.xyz[lo:hi, 0], fd.xyz[lo:hi, 1], fd.xyz[lo:hi, 2]), fs)
-		        for fd, lo, hi, exists, _b, _u in by_cell[k] if exists]
-		want = channel_means(ffts, edges, lpf_hz, pad)
+	for cell in value_cells:
+		spectra = [psd((source.xyz[lo:hi, 0], source.xyz[lo:hi, 1], source.xyz[lo:hi, 2]), fs)
+		           for source, lo, hi, exists, _b, _u in by_cell[cell] if exists]
+		want = channel_means(spectra, edges, lpf_hz, pad)
 		if collect is not None:
-			collect['values'][k] = want
+			collect['values'][cell] = want
 			continue
-		got = np.array(cells[k])
-		rel = np.abs(got - want) / np.abs(want)
+		got = np.array(cells[cell])
+		rel_err = np.abs(got - want) / np.abs(want)
 		# A cell more than 120 dB under the row's strongest is rounding noise, not a measurement (a stuck sensor's
 		# flat stretch has no power left once its mean is gone): it is held to that floor instead.
 		floor = ABS_FLOOR * np.nanmax(want)
 		within = (np.abs(got - want) <= REL_TOL * np.abs(want)) | (np.abs(got - want) <= floor)
-		at_floor = within & (rel > REL_TOL)
+		at_floor = within & (rel_err > REL_TOL)
 		out['cells_at_floor'] += int(np.count_nonzero(at_floor))
-		worst = max(worst, float(np.nanmax(np.where(at_floor, 0.0, rel))))   # floor cells kept out of the worst
+		worst = max(worst, float(np.nanmax(np.where(at_floor, 0.0, rel_err))))   # floor cells kept out of the worst
 		out['cells_checked'] += len(got)
 		if not np.all(within):
-			ch = int(np.nanargmax(np.where(within, 0.0, rel)))
-			out['failures'].append(f'{tag(ev)}: cell {label_of(ev["start"], k * dt)} bin_{ch} is {got[ch]:.6e}, '
-			                       f'recomputed {want[ch]:.6e} (relative error {rel[ch]:.2e})')
+			channel = int(np.nanargmax(np.where(within, 0.0, rel_err)))
+			out['failures'].append(f'{tag(ev)}: cell {label_of(ev["start"], cell * dt)} bin_{channel} is '
+			                       f'{got[channel]:.6e}, recomputed {want[channel]:.6e} (relative error '
+			                       f'{rel_err[channel]:.2e})')
 	out['rows_recomputed'] += len(value_cells)
 	out['max_rel_err'] = max(out['max_rel_err'], worst)
 	return len(value_cells), worst
@@ -451,37 +468,40 @@ def counted_samples(t, fs):
 	if t.size == 0:
 		return t
 	breaks = np.flatnonzero(np.diff(t) > RUN_GAP_PERIODS * 1e9 / fs)
-	lengths = np.diff(np.concatenate(([0], breaks + 1, [t.size])))
-	return t[np.repeat(lengths >= MIN_RUN_SAMPLES, lengths)]
+	run_lengths = np.diff(np.concatenate(([0], breaks + 1, [t.size])))
+	return t[np.repeat(run_lengths >= MIN_RUN_SAMPLES, run_lengths)]     # each sample takes its run's verdict
 
 
 def edges_check(ev, files, rng_start, rng_end, fs, out):
 	"""An unclipped event starts and ends on a good sample that counts (counted_samples), with no sample that counts
-	within EVENT_GAP_S outside it."""
+	within EVENT_GAP_S outside it. A clipped edge must sit on the request's edge (rng_start, rng_end)."""
 	start_ns, end_ns = ns_of(ev['start']), ns_of(ev['end'])
-	gap_ns = int(EVENT_GAP_S * 1e9) - 1_000_000
-	t = np.concatenate([fd.t for fd in files.values() if fd.t.size]) if files else np.array([], dtype=np.int64)
-	t = counted_samples(t, fs)
-	for which, at, clipped, edge in (('start', start_ns, ev['clipped_start'], ns_of(rng_start)),
-	                                 ('end', end_ns, ev['clipped_end'], ns_of(rng_end))):
+	gap_ns = int(EVENT_GAP_S * 1e9) - 1_000_000           # the gap less 1 ms of slack
+	times_ns = (np.concatenate([f.t for f in files.values() if f.t.size]) if files
+	            else np.array([], dtype=np.int64))
+	times_ns = counted_samples(times_ns, fs)
+	for which, at_ns, clipped, range_edge_ns in (('start', start_ns, ev['clipped_start'], ns_of(rng_start)),
+	                                             ('end', end_ns, ev['clipped_end'], ns_of(rng_end))):
 		if clipped:
-			if at != edge:
+			if at_ns != range_edge_ns:
 				out['failures'].append(f'{tag(ev)}: clipped at its {which}, but not at the range\'s {which}')
 			continue
-		i = np.searchsorted(t, at)
-		if i >= t.size or t[i] != at:
+		i = np.searchsorted(times_ns, at_ns)
+		if i >= times_ns.size or times_ns[i] != at_ns:
 			out['failures'].append(f'{tag(ev)}: its {which} {ev[which]} is not a good sample of a run of '
 			                       f'{MIN_RUN_SAMPLES} or more')
 			continue
-		near = t[(t > at - gap_ns) & (t < at)] if which == 'start' else t[(t > at) & (t < at + gap_ns)]
-		if near.size:
+		too_near = (times_ns[(times_ns > at_ns - gap_ns) & (times_ns < at_ns)] if which == 'start'
+		            else times_ns[(times_ns > at_ns) & (times_ns < at_ns + gap_ns)])
+		if too_near.size:
 			out['failures'].append(f'{tag(ev)}: a good sample of a run of {MIN_RUN_SAMPLES} or more lies '
-			                       f'{abs(int(near[-1 if which == "start" else 0]) - at) / 1e9:.3f} s '
+			                       f'{abs(int(too_near[-1 if which == "start" else 0]) - at_ns) / 1e9:.3f} s '
 			                       f'{"before its start" if which == "start" else "after its end"}, inside the '
 			                       f'{EVENT_GAP_S:g} s event gap')
 
 
 def tag(ev):
+	"""The event's label in messages: probe, field and start."""
 	return f'MMS{ev["probe"]} {ev["field"]} {ev["start"]:%Y-%m-%d %H:%M:%S.%f}'
 
 
@@ -497,14 +517,14 @@ def write_verifier_csv(path, ev, collect, n_chan, step):
 	dt, n_time = cell_width(ev['start'], ev['end'], step)
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, 'w', newline='') as fh:
-		w = csv.writer(fh)
-		w.writerow(['time_utc'] + [f'bin_{i}' for i in range(n_chan)])
-		for k in sorted(collect['exists']):
-			vals = collect['values'].get(k)
-			w.writerow([label_of(ev['start'], k * dt)]
-			           + ([f'{v:.9e}' for v in vals] if vals is not None else [''] * n_chan))
+		writer = csv.writer(fh)
+		writer.writerow(['time_utc'] + [f'bin_{i}' for i in range(n_chan)])
+		for cell in sorted(collect['exists']):
+			means = collect['values'].get(cell)
+			writer.writerow([label_of(ev['start'], cell * dt)]
+			                + ([f'{v:.9e}' for v in means] if means is not None else [''] * n_chan))
 	with open(path + '.json', 'w') as fh:
-		json.dump({'unknown': sorted(int(k) for k in collect['unknown']), 'dt': dt, 'n_time': n_time}, fh)
+		json.dump({'unknown': sorted(int(cell) for cell in collect['unknown']), 'dt': dt, 'n_time': n_time}, fh)
 	return path
 
 
@@ -515,12 +535,12 @@ def read_verifier_csv(path, ev, step):
 		unknown = set(json.load(fh)['unknown'])
 	rows = {}
 	with open(path, newline='') as fh:
-		r = csv.reader(fh)
-		next(r)
-		for row in r:
+		reader = csv.reader(fh)
+		next(reader)                                       # the header
+		for row in reader:
 			label_t = datetime.strptime(row[0], '%Y-%m-%d %H:%M:%S.%f')
-			k = int(round(((label_t - ev['start']).total_seconds() + 0.005) / dt))
-			rows[k] = [float(v) for v in row[1:]] if row[1] != '' else None
+			cell = int(round(((label_t - ev['start']).total_seconds() + 0.005) / dt))     # as in structure()
+			rows[cell] = [float(v) for v in row[1:]] if row[1] != '' else None
 	return rows, unknown
 
 
@@ -529,40 +549,40 @@ def compare_csvs(app_csv, verifier_csv, ev, edges, step):
 	decided. The rows that differ, grouped into runs of consecutive decided rows: {'rows_compared', 'rows_valued',
 	'differing', 'max_rel_err', 'groups': [{'start', 'stop', 'rows', 'missing', 'extra', 'values',
 	'max_rel_err', 'worst'}]}. 'missing': the verifier has the row and the app does not; 'extra': the reverse."""
-	_problems, app = structure(ev, app_csv, edges, step)
-	mine, unknown = read_verifier_csv(verifier_csv, ev, step)
+	_problems, app_cells = structure(ev, app_csv, edges, step)
+	verifier_cells, unknown = read_verifier_csv(verifier_csv, ev, step)
 	dt, n_time = cell_width(ev['start'], ev['end'], step)
 	out = {'rows_compared': 0, 'rows_valued': 0, 'differing': 0, 'max_rel_err': 0.0, 'groups': []}
 	group = None
-	for k in range(n_time):
-		if k in unknown:
+	for cell in range(n_time):
+		if cell in unknown:
 			continue
-		want, have = k in mine, k in app
-		if not want and not have:
+		in_verifier, in_app = cell in verifier_cells, cell in app_cells
+		if not in_verifier and not in_app:
 			continue                                       # both say no row: matches, and ends no group
 		out['rows_compared'] += 1
-		kind, rel_max, worst = None, 0.0, None
-		if want != have:
-			kind = 'missing' if want else 'extra'
-		elif mine[k] is not None:
+		kind, row_rel_err, worst = None, 0.0, None
+		if in_verifier != in_app:
+			kind = 'missing' if in_verifier else 'extra'
+		elif verifier_cells[cell] is not None:
 			out['rows_valued'] += 1
-			want_v, got = np.array(mine[k]), np.array(app[k])
-			rel = np.abs(got - want_v) / np.abs(want_v)
-			floor = ABS_FLOOR * np.nanmax(want_v)
-			within = (np.abs(got - want_v) <= REL_TOL * np.abs(want_v)) | (np.abs(got - want_v) <= floor)
-			ok_rel = np.where(within & (rel > REL_TOL), 0.0, rel)
-			out['max_rel_err'] = max(out['max_rel_err'], float(np.nanmax(ok_rel)))
+			expected, got = np.array(verifier_cells[cell]), np.array(app_cells[cell])
+			rel_err = np.abs(got - expected) / np.abs(expected)
+			floor = ABS_FLOOR * np.nanmax(expected)        # as in recompute()
+			within = (np.abs(got - expected) <= REL_TOL * np.abs(expected)) | (np.abs(got - expected) <= floor)
+			rel_err_off_floor = np.where(within & (rel_err > REL_TOL), 0.0, rel_err)
+			out['max_rel_err'] = max(out['max_rel_err'], float(np.nanmax(rel_err_off_floor)))
 			if not np.all(within):
 				kind = 'values'
-				ch = int(np.nanargmax(np.where(within, 0.0, rel)))
-				rel_max = float(rel[ch])
-				worst = {'time': label_of(ev['start'], k * dt), 'bin': ch, 'app': float(got[ch]),
-				         'verifier': float(want_v[ch])}
+				channel = int(np.nanargmax(np.where(within, 0.0, rel_err)))
+				row_rel_err = float(rel_err[channel])
+				worst = {'time': label_of(ev['start'], cell * dt), 'bin': channel, 'app': float(got[channel]),
+				         'verifier': float(expected[channel])}
 		if kind is None:
 			group = None
 			continue
 		out['differing'] += 1
-		label = label_of(ev['start'], k * dt)
+		label = label_of(ev['start'], cell * dt)
 		if group is None:
 			group = {'start': label, 'stop': label, 'rows': 0, 'missing': 0, 'extra': 0, 'values': 0,
 			         'max_rel_err': 0.0, 'worst': None}
@@ -570,8 +590,8 @@ def compare_csvs(app_csv, verifier_csv, ev, edges, step):
 		group['stop'] = label
 		group['rows'] += 1
 		group[kind] += 1
-		if rel_max > group['max_rel_err']:
-			group['max_rel_err'], group['worst'] = rel_max, worst
+		if row_rel_err > group['max_rel_err']:
+			group['max_rel_err'], group['worst'] = row_rel_err, worst
 	return out
 
 
@@ -595,52 +615,53 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 	mode 'sample' recomputes one event per (probe, field) and the day's longest, up to MAX_VALUE_ROWS rows each;
 	'full' every row of every written event. work_dir: write the verifier's CSVs there and compare them with the
 	app's (post-process verification); report['events'] then holds one entry per event, keyed as event_key."""
-	t0 = time.monotonic()
+	started = time.monotonic()
 	bursts = bursts or DEFAULT_BURSTS
-	out = {'day': day, 'passed': True, 'mode': mode, 'csvs': 0, 'rows': 0, 'sampled': [], 'unverifiable': [],
-	       'cells_checked': 0, 'cells_at_floor': 0, 'rows_recomputed': 0, 'slots_checked': 0, 'seam_slots': 0,
-	       'max_rel_err': 0.0, 'failures': [], 'rel_tol': REL_TOL, 'abs_floor': ABS_FLOOR,
-	       'min_run_samples': MIN_RUN_SAMPLES, 'events': {}}
+	report = {'day': day, 'passed': True, 'mode': mode, 'csvs': 0, 'rows': 0, 'sampled': [], 'unverifiable': [],
+	          'cells_checked': 0, 'cells_at_floor': 0, 'rows_recomputed': 0, 'slots_checked': 0, 'seam_slots': 0,
+	          'max_rel_err': 0.0, 'failures': [], 'rel_tol': REL_TOL, 'abs_floor': ABS_FLOOR,
+	          'min_run_samples': MIN_RUN_SAMPLES, 'events': {}}
 	edges = log_edges(pad, lpf_hz, num_bins)
-	for fld in sorted({e['field'] for e in events}):
-		readme = os.path.join(top_dir, f'{fld}_bins_README.md')
-		got = readme_edges(readme) if os.path.exists(readme) else None
+	for field in sorted({event['field'] for event in events}):
+		readme_path = os.path.join(top_dir, f'{field}_bins_README.md')
+		got = readme_edges(readme_path) if os.path.exists(readme_path) else None
 		if got != edges:
-			out['failures'].append(f'{fld}_bins_README.md edges {got} differ from {edges}')
+			report['failures'].append(f'{field}_bins_README.md edges {got} differ from {edges}')
 
-	def result(ev, **kw):
-		r = out['events'].setdefault(event_key(ev, top_dir), {
+	def result(ev, **updates):
+		"""The event's entry in report['events'], made on first use, with updates applied."""
+		entry = report['events'].setdefault(event_key(ev, top_dir), {
 			'probe': ev['probe'], 'field': ev['field'], 'start': str(ev['start']), 'end': str(ev['end']),
 			'csv': ev.get('csv'), 'state': 'checked', 'issues': []})
-		r.update(kw)
-		return r
+		entry.update(updates)
+		return entry
 
-	parsed = {}
+	parsed = {}                                    # id(event) -> its CSV's cells, for every CSV read
 	for ev in events:
-		has = ev.get('csv') and os.path.exists(ev['csv'])
-		if ev['outcome'] == 'written' and not has:
-			out['failures'].append(f'{tag(ev)}: export says written, but there is no CSV')
+		has_csv = ev.get('csv') and os.path.exists(ev['csv'])
+		if ev['outcome'] == 'written' and not has_csv:
+			report['failures'].append(f'{tag(ev)}: export says written, but there is no CSV')
 			result(ev, state='differs')['issues'].append('export says written, but there is no CSV')
 			continue
 		if ev['outcome'] != 'written':
-			if has:
-				out['failures'].append(f'{tag(ev)}: export says {ev["outcome"]}, but a CSV is there')
+			if has_csv:
+				report['failures'].append(f'{tag(ev)}: export says {ev["outcome"]}, but a CSV is there')
 				result(ev, state='differs')['issues'].append(f'export says {ev["outcome"]}, but a CSV is there')
 			else:
 				result(ev, state='no csv', outcome=ev['outcome'])
 			continue
 		problems, cells = structure(ev, ev['csv'], edges, step)
-		out['csvs'] += 1
-		out['rows'] += len(cells)
-		out['failures'].extend(f'{tag(ev)}: {p}' for p in problems[:5])
-		r = result(ev, rows=len(cells))
+		report['csvs'] += 1
+		report['rows'] += len(cells)
+		report['failures'].extend(f'{tag(ev)}: {p}' for p in problems[:5])
+		entry = result(ev, rows=len(cells))
 		if problems:
-			r['state'] = 'differs'
-			r['issues'].extend(problems[:5])
+			entry['state'] = 'differs'
+			entry['issues'].extend(problems[:5])
 		parsed[id(ev)] = cells
 
 	written = [ev for ev in events if id(ev) in parsed and parsed[id(ev)]]
-	rnd = random.Random(f'csv_verify {day}')
+	rnd = random.Random(f'csv_verify {day}')       # seeded with the day, so a day's random picks repeat
 	if mode == 'full':
 		chosen, max_rows = list(written), None
 	else:
@@ -653,59 +674,61 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 			if all(longest is not c for c in chosen):
 				chosen.append(longest)
 	for ev in chosen:
-		inst, mode_, fs = bursts[ev['field']]
-		listing = day_listing(data_dir, inst, mode_, ev['probe'], ev['start'].date() - timedelta(days=1),
-		                      ev['end'].date() + timedelta(days=1))
-		lo_ns, hi_ns = ns_of(ev['start']) - int(4e9), ns_of(ev['end']) + int(4e9)
-		stamps = sorted(listing)
+		instrument, burst_mode, fs = bursts[ev['field']]
+		paths_by_stamp = day_listing(data_dir, instrument, burst_mode, ev['probe'],
+		                             ev['start'].date() - timedelta(days=1), ev['end'].date() + timedelta(days=1))
+		reach_start_ns, reach_end_ns = ns_of(ev['start']) - int(4e9), ns_of(ev['end']) + int(4e9)
+		stamps = sorted(paths_by_stamp)
 		# The files that can reach the event -- from the last stamp at or before its start - 4 s through the last at
 		# or before its end + 4 s -- plus one more at each end, so each of those has its neighbours.
-		first = max([i for i, s in enumerate(stamps) if s <= lo_ns] or [0])
-		last = max([i for i, s in enumerate(stamps) if s <= hi_ns] or [first])
+		first = max([i for i, stamp in enumerate(stamps) if stamp <= reach_start_ns] or [0])
+		last = max([i for i, stamp in enumerate(stamps) if stamp <= reach_end_ns] or [first])
 		i0, i1 = max(first - 1, 0), min(last + 1, len(stamps) - 1)
-		sel = stamps[i0:i1 + 1]
+		selected = stamps[i0:i1 + 1]
 		info = {'probe': ev['probe'], 'field': ev['field'], 'start': str(ev['start']), 'end': str(ev['end'])}
-		n_fail = len(out['failures'])
+		n_failures_before = len(report['failures'])
 		try:
-			if any(len(listing[s]) > 1 for s in sel):
+			if any(len(paths_by_stamp[stamp]) > 1 for stamp in selected):
 				raise Unverifiable('a stamp on disk in more than one version')
-			files = {s: FileData(listing[s][0], ev['field'], ev['probe'], mode_, rnd) for s in sel}
+			files = {stamp: FileData(paths_by_stamp[stamp][0], ev['field'], ev['probe'], burst_mode, rnd)
+			         for stamp in selected}
 		except Unverifiable as exc:
-			out['unverifiable'].append({**info, 'why': str(exc)})
+			report['unverifiable'].append({**info, 'why': str(exc)})
 			result(ev, state='unverifiable')['issues'].append(str(exc))
 			continue
 		except AssertionError as exc:
-			out['failures'].append(f'{tag(ev)}: {exc}')
+			report['failures'].append(f'{tag(ev)}: {exc}')
 			result(ev, state='differs')['issues'].append(str(exc))
 			continue
-		r = result(ev, files=[os.path.basename(f.path) for f in files.values()],
-		           cdfs=[f.path for f in files.values()])
+		entry = result(ev, files=[os.path.basename(f.path) for f in files.values()],
+		               cdfs=[f.path for f in files.values()])
 		if work_dir is None:
-			n_rows, worst = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, out,
+			n_rows, worst = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, report,
 			                          earlier_unloaded=i0 > 0, max_rows=max_rows)
 		else:
 			collect = {'unknown': set(), 'exists': set(), 'values': {}}
-			n_rows, _w = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, out,
+			n_rows, _w = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, report,
 			                       earlier_unloaded=i0 > 0, collect=collect, max_rows=max_rows)
-			mine = write_verifier_csv(os.path.join(work_dir, event_key(ev, top_dir), VERIFIER_CSV), ev, collect,
-			                          len(edges), step)
-			cmp_ = compare_csvs(ev['csv'], mine, ev, edges, step)
-			worst = cmp_['max_rel_err']
-			out['max_rel_err'] = max(out['max_rel_err'], worst)
-			out['cells_checked'] += cmp_['rows_valued'] * len(edges)
-			r.update(verifier_csv=mine, compare=cmp_)
-			if cmp_['differing']:
-				out['failures'].append(f'{tag(ev)}: {cmp_["differing"]} row(s) differ, in {len(cmp_["groups"])} '
-				                       f'group(s), the first {cmp_["groups"][0]["start"]} - '
-				                       f'{cmp_["groups"][0]["stop"]}')
-		edges_check(ev, files, *rng, fs, out)
-		new = out['failures'][n_fail:]
-		r['issues'].extend(f[len(tag(ev)) + 2:] if f.startswith(tag(ev)) else f for f in new
-		                   if 'row(s) differ' not in f)
-		r['state'] = 'differs' if new or r['issues'] else 'matches'
-		r['rows_recomputed'] = n_rows
-		out['sampled'].append({**info, 'rows': len(parsed[id(ev)]), 'rows_recomputed': n_rows,
-		                       'max_rel_err': worst, 'files': [os.path.basename(f.path) for f in files.values()]})
-	out['passed'] = not out['failures']
-	out['seconds'] = round(time.monotonic() - t0, 2)
-	return out
+			verifier_csv_path = write_verifier_csv(os.path.join(work_dir, event_key(ev, top_dir), VERIFIER_CSV), ev,
+			                                       collect, len(edges), step)
+			comparison = compare_csvs(ev['csv'], verifier_csv_path, ev, edges, step)
+			worst = comparison['max_rel_err']
+			report['max_rel_err'] = max(report['max_rel_err'], worst)
+			report['cells_checked'] += comparison['rows_valued'] * len(edges)
+			entry.update(verifier_csv=verifier_csv_path, compare=comparison)
+			if comparison['differing']:
+				report['failures'].append(f'{tag(ev)}: {comparison["differing"]} row(s) differ, in '
+				                          f'{len(comparison["groups"])} group(s), the first '
+				                          f'{comparison["groups"][0]["start"]} - {comparison["groups"][0]["stop"]}')
+		edges_check(ev, files, *rng, fs, report)
+		new_failures = report['failures'][n_failures_before:]
+		# the event's new failures become its issues, without their tag; its row differences are in 'compare'
+		entry['issues'].extend(f[len(tag(ev)) + 2:] if f.startswith(tag(ev)) else f for f in new_failures
+		                       if 'row(s) differ' not in f)
+		entry['state'] = 'differs' if new_failures or entry['issues'] else 'matches'
+		entry['rows_recomputed'] = n_rows
+		report['sampled'].append({**info, 'rows': len(parsed[id(ev)]), 'rows_recomputed': n_rows,
+		                          'max_rel_err': worst, 'files': [os.path.basename(f.path) for f in files.values()]})
+	report['passed'] = not report['failures']
+	report['seconds'] = round(time.monotonic() - started, 2)
+	return report

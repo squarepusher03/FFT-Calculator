@@ -1,96 +1,73 @@
-"""The preprocessed archive: every burst CDF's FFT input in one SQLite database, so the CDF itself can go.
-
-STATUS (2026-11-03): reworked; drive check, digests, the per-request check and the background scan added; NOT wired
-in. Nothing imports this module yet. tests/test_preproc_archive.py covers the codec, the version guard, the drive
-check, verify_request, the background scan and their precedence.
-preprocess() and
-the codec are checked
-against the live readers on 14 real CDFs (_wsl_scratch/preproc_reuse_proof.py); HANDOFF_preprocessed-archive.md has
-what is left before it is used.
-
-Graham, 2026-10-10 (full prompt: HANDOFF_preprocessed-archive_PROMPT.md): "I want to store the data in a compressed,
-easily accessible, and filterable format ... replace it with the form of the data immediately prior to FFT
-calculation ... the E & B field values should NOT be 64 bit, they should be 32 bit. The preprocessing sequence should
-be versioned ... After data has been preprocessed and archived in the DB, delete the CDF(s)."
+"""The preprocessed archive: every B/E burst CDF's FFT input in one SQLite database, so the CDF itself can go.
 
 WHAT A ROW KEEPS, per B (SCM) or E (EDP) burst CDF: the two arrays the pipeline's own reader takes from that CDF
-(ffttest._burst_records: every record's time, and which records are quality-good), and the FFT input made from them. Nothing derived from those arrays is stored. The good runs, the recorded runs, the
-quality runs and the bounds are all computed from them by the code that computes them from a CDF today, so the
-archive adds no second copy of any of that logic (Graham, 2026-10-27: "reuse the math for preprocessing as much as
-possible").
+(ffttest._burst_records: every record's time, and which records are quality-good), and the FFT input made from them.
+Nothing derived from those arrays is stored: the good runs, the recorded runs, the quality runs and the bounds are
+computed from them by the same code that computes them from a CDF, so the archive holds no second copy of that logic.
 
   time_blob      every record's time, int64 ns -- what ffttest._recorded_sample_times reads
   good_blob      one bit per record, set on the quality-good records: the ones ffttest.read_burst_data keeps
   signal_blob    float32 |field| at each good record, sqrt(z**2 + y**2 + x**2) of read_burst_data's columns --
-                 _compute_file_ffts' own expression, in its own order, so a window takes exactly what it took
-  cdf_size, cdf_mtime_ns     the CDF's stat when it was read. The size is the downloader's same-name-same-size rule;
-                 the mtime is what the cache staleness checks compare against once the CDF is gone
+                 _compute_file_ffts' own expression, in its own order, so a window gets exactly the same input
+  cdf_size, cdf_mtime_ns     the CDF's stat when it was read. The size is for the downloader's same-name-same-size
+                 rule; the mtime is what the cache staleness checks compare against once the CDF is gone
   good_first_ns, good_last_ns    the first and last good sample: what query() filters on
   verified       1 once the row has been read back FROM THE DRIVE and found identical. Only verified rows are read
   meta_sha256    sha256 of the five metadata values above (name to good_last_ns)
   blob_sha256    three sha256s, 32 bytes each: time_blob, good_blob, signal_blob. zlib's own check covers most of a
                  blob, but not the 8 raw bytes in front of the time blob: one flipped bit there shifts every time
 
-DRIVE CHECK AND DIGESTS (Graham's OK, 2026-11-03). Bytes read from E: through the Windows cache have come back wrong
-while the drive held the right ones, and a CDF deleted behind a row that only the cache held right is lost. So:
-  - writing: rows are stored in batches (STORE_BATCH_ROWS / STORE_BATCH_BYTES, 2026-11-03). A batch is committed,
-    checkpointed into the main file once, then each of its rows is read back from the drive (drive_read, past the
-    cache in the venv) and compared byte for byte with the row in memory; verified is set on the rows that matched,
-    in one transaction. A row that did not match stays unverified and its CDF stays; the rest of its batch is not
-    affected. The writer's connection stays open throughout: an uncached open with nothing else holding the file
-    drops the whole database from the Windows cache.
-  - at write: a row is verified when a requested range not yet in the archive has been downloaded, preprocessed whole
-    and stored, and only then is its CDF deleted.
-  - later, two passes, both optional and both on by default (Graham, 2026-11-03: "An impartial verification of used
-    data is unacceptable. I would rather have an option to verify each request"): verify_request checks every row a
-    request is about to use from the drive, before it uses any; the background scan (BackgroundScan, started at
-    launch) checks the whole archive, waiting while a request is open and resuming after it. A row checked once in a
-    session is not read again in it. Ordinary reads (load, scan, query, ...) never check: they come after a pass.
-    A row whose drive copy stays bad is deleted, so the file counts as not archived and is downloaded again. The
-    digests exist for these passes: they let a row be checked by itself, years after its CDF is gone.
-  - the covering index (preproc_v<N>_meta) holds every metadata column, so scan, held and query read about 0.4 KB
-    per file instead of the 46 KB a row's leaf page carries of its blobs (measured 2026-10-30, 300 rows).
-  Measured costs on E: (venv, 20 real rows): checkpoint 75 ms and drive read 15 ms median per row; sha256 of a row's
-  blobs about 1 ms. Not covered: the CDF reads (cdf_file), the drive's own 64 MB cache, bad RAM in this process.
+DRIVE CHECK AND DIGESTS. Bytes read through the Windows cache can come back wrong while the drive holds the right
+ones, and a CDF deleted behind a row that only the cache held right is lost. So:
+  - writing: rows are stored in batches (STORE_BATCH_ROWS / STORE_BATCH_BYTES). A batch is committed, checkpointed
+    into the main file once, then each of its rows is read back from the drive (drive_read, past the cache on native
+    Windows) and compared byte for byte with the row in memory; verified is set on the rows that matched, in one
+    transaction. A row that did not match stays unverified and its CDF stays; the rest of its batch is not affected.
+    The writer's connection stays open throughout: an uncached open with nothing else holding the file drops the
+    whole database from the Windows cache.
+  - a CDF is deleted only behind its verified row, once the requested range it belongs to has been downloaded,
+    preprocessed whole and stored.
+  - later, two optional passes: verify_request checks from the drive every row a request is about to use, before it
+    uses any (archive.verify_each_request, default off); the background scan (BackgroundScan, started at launch when
+    archive.verify_on_launch, default on) checks the whole archive, waiting while a request is open and resuming
+    after it. A row checked once in a session is not read again in it. Ordinary reads (load, scan, query, ...) never
+    check. A row whose drive copy stays bad is deleted, so the file counts as not archived and is downloaded again.
+    The digests exist for these passes: they let a row be checked by itself, long after its CDF is gone.
+  - the covering index (preproc_v<N>_meta) holds every metadata column, so scan, held and query read a few hundred
+    bytes per file instead of the leaf page that carries a row's blobs.
+  Not covered: the CDF reads (cdf_file), the drive's own cache, bad RAM in this process.
 
 The quality test is not repeated here: ffttest._burst_records is the one place the variables are read and the
-quality test is applied, for read_burst_data and for this alike. So the quality test, the epoch conversion and the
-variables read live in ffttest alone; changing any of them changes what this stores, and needs a PREPROC_VERSION bump.
+quality test is applied, for read_burst_data and for this alike. Changing the quality test, the epoch conversion or
+the variables read changes what this stores, and needs a PREPROC_VERSION bump.
 
-ONE OPEN, NO SECOND VALIDATION (Graham, 2026-10-29). preprocess() opens the CDF once and takes the times, the quality
-and the field from that one open, holding them in memory until the row is built. Acquisition has already validated
-the file, so the open skips the library's validation (Graham: "only validate it once").
+ONE OPEN, NO SECOND VALIDATION. preprocess() opens the CDF once and takes the times, the quality and the field from
+that one open, holding them in memory until the row is built. Acquisition has already validated the file, so the
+open skips cdf_file's validation.
 
-SIZE AND SPEED, measured 2026-10-10 on 14 real CDFs (_wsl_scratch/preproc_codec_study.py) and again 2026-10-27 and
-2026-10-29 on the same files with this layout (_wsl_scratch/preproc_reuse_proof.py): see the handoff for the table. A good sample
-costs 19-20 bytes in an SCM CDF and 36-38 in an EDP one, and about 2.4-3.2 here; almost all of it is the float32
-signal. The times and good bits together are a small fraction of a byte per sample.
+SIZE: almost all of a row is the float32 signal; the times and good bits together take a small fraction of a byte
+per sample.
 
-VERSIONS (Graham, 2026-10-10: "for each time we change how we preprocess the data, the version should increase and a
-table should be made for the new version, leaving all the previously calculated data behind and only preprocessing
-what has been requested and not preprocessed in the new version"). What counts as such a change (Graham, 2026-10-29):
-"versions should only change when schema changes or the design of how the code works changes (e.g. entirely
-replacing how acquisition or preprocessing works, adapting for windows or osx)". Fixes, refactors and speed-ups keep
-the version. PREPROC_VERSION names the table, preproc_v<N>. Rows of older tables are left where they are and never
-read by the pipeline (query and read_interval can name one). A file the current table lacks is fetched again if its
-CDF is gone (cdaweb.download is to skip only files the CURRENT table holds) and preprocessed into it. The versions
-table keeps each version's params(); if they drift from what the version recorded, every write AND every read of the
-current table raises instead of mixing two preprocessings under one table. The params cover the codec (the blobs'
-format, so part of the schema) and EDP_MIN_QUALITY, and are compared as text: edit them only along with a bump.
+VERSIONS. PREPROC_VERSION names the table, preproc_v<N>. A new version gets a new table: rows of older tables are
+left where they are and never read by the pipeline (query and read_interval can name one). A file the current table
+lacks is downloaded again if its CDF is gone (cdaweb.download skips only files the CURRENT table holds) and
+preprocessed into it. The versions table keeps each version's params(); if they drift from what the version
+recorded, every write AND every read of the current table raises instead of mixing two preprocessings under one
+table. The params cover the codec (the blobs' format, so part of the schema) and EDP_MIN_QUALITY, and are compared
+as text, so editing them without a version bump makes every access raise.
 
-WHERE: <cdf_dir>/mms_preprocessed.sqlite, the folder the CDFs it replaces were downloaded to. A CDF path names its
-archive by itself (_split), so a test's data folder gets its own.
+WHERE: <cdf_dir>/mms_preprocessed.sqlite, in the folder the CDFs it replaces were downloaded to. A CDF path names
+its archive by itself (_split), so a test's data folder gets its own.
 
-HOW THE PIPELINE IS TO SEE IT: an archived CDF keeps its path. ffttest._scan_cdf_files lists it at the path it had,
-and each reader asks the archive before it opens a file, so discovery, seams, manifests and FFT pickles work
-unchanged whether the CDF is on disk, archived, or both. A row stands for a path only while an on-disk CDF of that
-name, if there is one, still has the size and mtime the row was read from.
+HOW THE PIPELINE SEES IT: an archived CDF keeps its path. ffttest._scan_cdf_files lists it at the path it had, and
+each reader asks the archive before it opens a file, so discovery, seams, manifests and FFTs work the same whether the
+CDF is on disk, archived, or both. A row stands for a path only while an on-disk CDF of that name, if there is one,
+still has the size and mtime the row was read from.
 
 The archive is off unless the settings file turns it on (app_config archive.enabled); PLASMACOOP_ARCHIVE=off|on|keep
-overrides it for one process tree (the census is to set off, so it keeps every CDF it checks). Off, nothing here
-opens a database and the pipeline is exactly what it was.
+overrides it for one process tree (keep: archive, but never delete a CDF). Off, nothing here opens a database.
 
-Only stdlib + numpy at import time: every FFT worker will import this through ffttest.
+Only stdlib + numpy at import time: every FFT worker imports this through ffttest.
 """
 import hashlib
 import json
@@ -110,23 +87,18 @@ import drive_read
 
 ARCHIVE_NAME = 'mms_preprocessed.sqlite'
 
-# Bump only for a schema change (the tables, what a row holds, the codec) or a redesign of how acquisition or
-# preprocessing works (replaced wholesale, adapted for Windows or macOS) -- Graham, 2026-10-29. Fixes, refactors and
-# speed-ups keep it. A bump starts a new table, and is to move the FFT pickles and good-run sidecars computed from it
-# into directories of their own (ffttest._fft_pickle_path, _segments_sidecar_path: '_pre<N>' suffix when N > 1), so
-# nothing computed from one preprocessing is read as another's -- for a bump that changes the values a row gives
-# back. That is not built yet, and v2 does not need it: v2 changes only how the times are stored, and every reader
-# gets the same arrays from a v2 row as from a v1 row of the same CDF.
-#   v1  2026-10-10 .. 11-03: times as int64 steps.
-#   v2  2026-11-03 (Graham: "Try the step resize"): times as one byte per step. Decoding a file's times took 25 ms
-#       in v1, nearly all of it zlib re-inflating 7.5 MB of int64 steps that are almost all zero bytes; 4 ms this
-#       way (_wsl_scratch/archive_decode_bench_venv.py). No real data was archived as v1.
+# The preprocessing version, which names the current table. A bump starts a new, empty table; it is needed only for
+# a schema change (the tables, what a row holds, the codec) or a redesign of how acquisition or preprocessing works,
+# not for fixes, refactors or speed-ups. The sidecars and FFTs computed from rows are not kept apart per version, which
+# is right only while every version gives back the same arrays for the same CDF: v1 and v2 differ only in how the
+# times are stored (v1 every step as int64, v2 one byte per step).
 PREPROC_VERSION = 2
 
-# time: the first time in whole microseconds, then zlib 6 of: the escape count (uint32), each escaped step in full
-# (int64), and one byte per step, TIME_ESCAPE marking a step that does not fit (a gap, a negative step, or 255 us and
-# over). MMS steps are 122 or 123 us. good: one bit per record (numpy packbits), zlib 6. signal: float32,
-# byte-shuffled, zlib 1. v1's time codec (every step as int64, byte-shuffled, zlib 6) is kept to read v1 tables.
+# The blob formats, all little-endian. time: the first time in whole microseconds (int64, raw), then zlib level 6
+# of: the escape count (uint32), each escaped step in full (int64), and one byte per step, TIME_ESCAPE marking a step
+# that does not fit (a gap, a negative step, or 255 us and over). MMS burst steps (122-123 us at 8192 Hz) fit a
+# byte. good: one bit per record (numpy packbits), zlib 6. signal: float32, byte-shuffled, zlib 1. v1's time codec
+# (every step as int64, byte-shuffled, zlib 6) is kept to read v1 tables.
 CODEC = 'time:us-first-u8-steps-255-escapes-int64-z6;good:packbits-z6;signal:f32-shuf-z1'
 TIME_ESCAPE = 255
 
@@ -137,8 +109,8 @@ CANCELLED = 'cancelled'          # a pool job's error text when the run was canc
 
 def params():
 	"""What PREPROC_VERSION means, as the code stands: recorded with the version's table, and compared on every
-	write (ArchiveVersionError). The strings name what was done for a reader of the database; the numbers in them
-	are the code's own constants."""
+	write and every read of the current table (ArchiveVersionError). The strings describe the preprocessing for a
+	reader of the database; the numbers in them are the code's own constants."""
 	import ffttest
 	return {
 		'read': 'ffttest._burst_records, one open, not validated again (acquisition validated it)',
@@ -155,7 +127,7 @@ _LAYOUT = re.compile(r'^(?P<root>.+?)[\\/]+mms\d[\\/]+[a-z]+[\\/]+brst[\\/]+l2[\
 
 
 class ArchiveVersionError(RuntimeError):
-	"""The code's preprocessing no longer matches what its PREPROC_VERSION recorded."""
+	"""The code's preprocessing differs from what its PREPROC_VERSION recorded in the database."""
 
 
 class Archived(NamedTuple):
@@ -210,25 +182,25 @@ def table(version=None):
 
 def _split(path):
 	"""(data_dir, name) for a burst CDF path in the download layout, or None."""
-	m = _LAYOUT.match(path)
-	return (m.group('root'), m.group('name')) if m else None
+	match = _LAYOUT.match(path)
+	return (match.group('root'), match.group('name')) if match else None
 
 
 def virtual_path(data_dir, inst, mode, probe, name):
 	"""Where ffttest._scan_cdf_files' glob would list this CDF if it were on disk -- built the way glob builds it
 	(the pattern's literal head, then one os.path.join per directory level), so an archived file and an on-disk one
-	sort, compare and dedupe exactly as two on-disk files do. UNVERIFIED on Windows: see the handoff."""
+	sort, compare and dedupe exactly as two on-disk files do."""
 	import ffttest
-	t = ffttest._burst_cdf_name(name)[3]
+	file_start = ffttest._burst_cdf_name(name)[3]
 	return os.path.join(os.path.join(data_dir, f'mms{probe}/{inst}/brst/l2/{mode}'),
-	                    f'{t:%Y}', f'{t:%m}', f'{t:%d}', name)
+	                    f'{file_start:%Y}', f'{file_start:%m}', f'{file_start:%d}', name)
 
 
 def _name_glob(probe=None, inst=None, mode=None):
 	"""A GLOB over burst CDF names: mms<p>_<inst>_brst_l2_<mode>_<stamp>_v<version>.cdf. Its literal head lets
 	SQLite answer it from the primary key's index."""
-	p = '?' if probe is None else str(int(probe))
-	return f'mms{p}_{inst or "*"}_brst_l2_{mode + "_" if mode else ""}*'
+	probe_glob = '?' if probe is None else str(int(probe))
+	return f'mms{probe_glob}_{inst or "*"}_brst_l2_{mode + "_" if mode else ""}*'
 
 
 # ---------------------------------------------------------------------------
@@ -270,18 +242,18 @@ def _connect(db, create=False):
 	through _db, which closes it."""
 	if not create and not os.path.exists(db):
 		return None
-	# Every program that uses the database holds the one lock, from its first connection until it exits (instance_lock;
-	# Graham, 2026-12-20). The app's own processes share the window's; any other program raises instance_lock.Busy.
+	# Every program that uses the database holds the one lock (instance_lock), from its first connection until it
+	# exits. The app's own processes share the window's; any other program raises instance_lock.Busy.
 	import instance_lock
 	instance_lock.require()
-	new = False
+	is_new = False
 	if create:
 		os.makedirs(os.path.dirname(db) or '.', exist_ok=True)
-		new = not os.path.exists(db)
+		is_new = not os.path.exists(db)
 	conn = sqlite3.connect(db, timeout=120.0)
 	try:
 		conn.execute('PRAGMA busy_timeout = 120000')
-		if new:
+		if is_new:
 			conn.execute('PRAGMA page_size = 65536')    # big blobs: fewer overflow pages; only takes before the first table
 		try:
 			conn.execute('PRAGMA journal_mode = WAL')   # readers (FFT workers) read while acquisition writes
@@ -322,16 +294,17 @@ def _check_version(conn, db, write=False):
 			raise ArchiveVersionError(
 				f'{db}: table {table()} lacks {missing}: it was written before the digests were added (2026-11-03). '
 				f'Only test databases were; move this one away.')
-	now = json.dumps(params(), sort_keys=True)
-	row = conn.execute('SELECT params FROM versions WHERE version = ?', (PREPROC_VERSION,)).fetchone()
-	if row is None:
+	code_params = json.dumps(params(), sort_keys=True)
+	recorded = conn.execute('SELECT params FROM versions WHERE version = ?', (PREPROC_VERSION,)).fetchone()
+	if recorded is None:
 		if not write:
 			return
-		conn.execute('INSERT INTO versions (version, params) VALUES (?, ?)', (PREPROC_VERSION, now))
+		conn.execute('INSERT INTO versions (version, params) VALUES (?, ?)', (PREPROC_VERSION, code_params))
 		conn.commit()
-	elif row[0] != now:
+	elif recorded[0] != code_params:
 		raise ArchiveVersionError(
-			f'{db}: preprocessing version {PREPROC_VERSION} was recorded as {row[0]}, but the code now does {now}. '
+			f'{db}: preprocessing version {PREPROC_VERSION} was recorded as {recorded[0]}, '
+			f'but the code now does {code_params}. '
 			f'Bump preproc_archive.PREPROC_VERSION so the new preprocessing gets a table of its own.')
 	_checked_versions.add(key)
 
@@ -356,16 +329,19 @@ def _readable(conn, db, version=None):
 # ---------------------------------------------------------------------------
 
 def _shuffle(a):
-	b = np.ascontiguousarray(a).view(np.uint8).reshape(-1, a.dtype.itemsize)
-	return np.ascontiguousarray(b.T).tobytes()
+	"""The values' bytes grouped by position in the value (every first byte, then every second byte, ...), which
+	deflates better than the values as they are."""
+	value_bytes = np.ascontiguousarray(a).view(np.uint8).reshape(-1, a.dtype.itemsize)
+	return np.ascontiguousarray(value_bytes.T).tobytes()
 
 
 def _unshuffle(raw, dtype):
-	w = np.dtype(dtype).itemsize
-	n, rest = divmod(len(raw), w)
+	"""_shuffle undone: the values of this dtype back from their grouped bytes."""
+	itemsize = np.dtype(dtype).itemsize
+	n_values, rest = divmod(len(raw), itemsize)
 	if rest:
 		raise ValueError(f'{len(raw)} bytes are not whole {np.dtype(dtype).name} values')
-	return np.frombuffer(raw, np.uint8).reshape(w, n).T.copy().view(dtype).reshape(n)
+	return np.frombuffer(raw, np.uint8).reshape(itemsize, n_values).T.copy().view(dtype).reshape(n_values)
 
 
 def encode_time(t):
@@ -378,10 +354,10 @@ def encode_time(t):
 		raise ValueError('sample times are expected in whole microseconds')
 	us = t // 1000
 	steps = np.diff(us)
-	big = (steps < 0) | (steps >= TIME_ESCAPE)
-	escaped = steps[big].astype('<i8')
-	small = np.where(big, TIME_ESCAPE, steps).astype(np.uint8)
-	payload = np.uint32(escaped.size).astype('<u4').tobytes() + escaped.tobytes() + small.tobytes()
+	escape = (steps < 0) | (steps >= TIME_ESCAPE)
+	escaped = steps[escape].astype('<i8')
+	step_bytes = np.where(escape, TIME_ESCAPE, steps).astype(np.uint8)
+	payload = np.uint32(escaped.size).astype('<u4').tobytes() + escaped.tobytes() + step_bytes.tobytes()
 	return np.int64(us[0]).astype('<i8').tobytes() + zlib.compress(payload, 6)
 
 
@@ -391,39 +367,39 @@ def decode_time(blob, version=None):
 		return _decode_time_v1(blob)
 	if not blob:
 		return np.empty(0, np.int64)
-	first = int(np.frombuffer(blob[:8], '<i8')[0])
+	first_us = int(np.frombuffer(blob[:8], '<i8')[0])
 	raw = zlib.decompress(blob[8:])
-	n_esc = int(np.frombuffer(raw[:4], '<u4')[0])
-	body = 4 + 8 * n_esc
-	if len(raw) < body:
-		raise ValueError(f'the time blob says {n_esc} escaped steps but holds {len(raw)} bytes')
-	small = np.frombuffer(raw[body:], np.uint8)
-	out = np.empty(small.size + 1, np.int64)
-	out[0] = first
-	np.cumsum(small, dtype=np.int64, out=out[1:])
-	at = np.flatnonzero(small == TIME_ESCAPE)
-	if at.size != n_esc:
-		raise ValueError(f'the time blob marks {at.size} escaped steps, and holds {n_esc}')
-	if n_esc:                                     # each escaped step counted as TIME_ESCAPE so far: add the rest
-		fix = np.zeros(small.size, np.int64)
-		fix[at] = np.frombuffer(raw[4:body], '<i8') - TIME_ESCAPE
-		out[1:] += np.cumsum(fix)
-	out[1:] += first
-	out *= 1000
-	return out
+	n_escaped = int(np.frombuffer(raw[:4], '<u4')[0])
+	steps_at = 4 + 8 * n_escaped
+	if len(raw) < steps_at:
+		raise ValueError(f'the time blob says {n_escaped} escaped steps but holds {len(raw)} bytes')
+	step_bytes = np.frombuffer(raw[steps_at:], np.uint8)
+	times = np.empty(step_bytes.size + 1, np.int64)
+	times[0] = first_us
+	np.cumsum(step_bytes, dtype=np.int64, out=times[1:])
+	escape_at = np.flatnonzero(step_bytes == TIME_ESCAPE)
+	if escape_at.size != n_escaped:
+		raise ValueError(f'the time blob marks {escape_at.size} escaped steps, and holds {n_escaped}')
+	if n_escaped:                                 # each escaped step counted as TIME_ESCAPE so far: add the rest
+		correction = np.zeros(step_bytes.size, np.int64)
+		correction[escape_at] = np.frombuffer(raw[4:steps_at], '<i8') - TIME_ESCAPE
+		times[1:] += np.cumsum(correction)
+	times[1:] += first_us
+	times *= 1000
+	return times
 
 
 def _decode_time_v1(blob):
 	"""v1's time blob: the first microsecond, then every step as int64, byte-shuffled and deflated."""
 	if not blob:
 		return np.empty(0, np.int64)
-	first = int(np.frombuffer(blob[:8], np.int64)[0])
+	first_us = int(np.frombuffer(blob[:8], np.int64)[0])
 	steps = _unshuffle(zlib.decompress(blob[8:]), np.int64)
-	out = np.empty(steps.size + 1, np.int64)
-	out[0] = first
-	np.cumsum(steps, out=out[1:])
-	out[1:] += first
-	return out * 1000
+	times = np.empty(steps.size + 1, np.int64)
+	times[0] = first_us
+	np.cumsum(steps, out=times[1:])
+	times[1:] += first_us
+	return times * 1000
 
 
 def encode_good(good):
@@ -431,10 +407,10 @@ def encode_good(good):
 
 
 def decode_good(blob, n):
-	bits = np.frombuffer(zlib.decompress(blob), np.uint8)
-	if bits.size != (n + 7) // 8:
-		raise ValueError(f'{bits.size} bytes of good bits for {n} records')
-	return np.unpackbits(bits, count=n).astype(bool)
+	packed = np.frombuffer(zlib.decompress(blob), np.uint8)
+	if packed.size != (n + 7) // 8:
+		raise ValueError(f'{packed.size} bytes of good bits for {n} records')
+	return np.unpackbits(packed, count=n).astype(bool)
 
 
 def encode_signal(s):
@@ -445,16 +421,16 @@ def encode_signal(s):
 
 
 def decode_signal(blob, n):
-	s = _unshuffle(zlib.decompress(blob), np.float32)
-	if s.size != n:
-		raise ValueError(f'{s.size} signal values for {n} good records')
-	return s
+	signal = _unshuffle(zlib.decompress(blob), np.float32)
+	if signal.size != n:
+		raise ValueError(f'{signal.size} signal values for {n} good records')
+	return signal
 
 
 def signal_of(x, y, z):
-	"""The FFT input at each sample: |field| as _compute_file_ffts builds it -- squares added z, y, x -- stored
-	float32 (Graham: "should NOT be 64 bit"). MMS SCM and EDP burst vectors are float32 already (every file
-	checked), so for them the cast is a no-op and the values are bit-for-bit what every window computed."""
+	"""The FFT input at each sample: |field| as _compute_file_ffts builds it -- squares added z, y, x -- stored as
+	float32. MMS SCM and EDP burst vectors are float32 already, so for them the cast is a no-op and the values are
+	bit-for-bit what each FFT window computes from the CDF."""
 	return np.sqrt(z**2 + y**2 + x**2).astype(np.float32, copy=False)
 
 
@@ -462,45 +438,49 @@ def signal_of(x, y, z):
 # digests
 # ---------------------------------------------------------------------------
 
-def _value_bytes(v):
-	"""One metadata value, typed and length-prefixed so no two different rows hash alike."""
-	if v is None:
+def _value_bytes(value):
+	"""One metadata value as bytes for hashing: a type tag (0 None, 1 int, 2 str, 3 bytes), then the value, strings
+	and bytes length-prefixed, so no two different rows hash alike."""
+	if value is None:
 		return b'\x00'
-	if isinstance(v, int):
-		return b'\x01' + int(v).to_bytes(8, 'big', signed=True)
-	if isinstance(v, str):
-		v = v.encode('utf-8')
-		return b'\x02' + len(v).to_bytes(8, 'big') + v
-	v = bytes(v)
-	return b'\x03' + len(v).to_bytes(8, 'big') + v
+	if isinstance(value, int):
+		return b'\x01' + int(value).to_bytes(8, 'big', signed=True)
+	if isinstance(value, str):
+		value = value.encode('utf-8')
+		return b'\x02' + len(value).to_bytes(8, 'big') + value
+	value = bytes(value)
+	return b'\x03' + len(value).to_bytes(8, 'big') + value
 
 
-def _meta_digest(d):
-	h = hashlib.sha256()
-	for c in _META:
-		h.update(_value_bytes(d[c]))
-	return h.digest()
+def _meta_digest(row):
+	"""sha256 over the row's _META values, in _META order."""
+	sha = hashlib.sha256()
+	for col in _META:
+		sha.update(_value_bytes(row[col]))
+	return sha.digest()
 
 
-def _blob_digests(d):
-	return b''.join(hashlib.sha256(d[c]).digest() for c in _BLOBS)
+def _blob_digests(row):
+	"""The sha256 of each of the row's blobs, in _BLOBS order, joined: 32 bytes each."""
+	return b''.join(hashlib.sha256(row[col]).digest() for col in _BLOBS)
 
 
 def _intact(d):
 	"""True when a whole row's digests hold for what it holds: its metadata and each of its blobs."""
-	sums = d.get('blob_sha256')
-	if d.get('meta_sha256') != _meta_digest(d) or not isinstance(sums, bytes) or len(sums) != 32 * len(_BLOBS):
+	blob_sums = d.get('blob_sha256')
+	if (d.get('meta_sha256') != _meta_digest(d) or not isinstance(blob_sums, bytes)
+	        or len(blob_sums) != 32 * len(_BLOBS)):
 		return False
-	return all(isinstance(d.get(c), bytes) and sums[32 * i:32 * (i + 1)] == hashlib.sha256(d[c]).digest()
-	           for i, c in enumerate(_BLOBS))
+	return all(isinstance(d.get(col), bytes) and blob_sums[32 * i:32 * (i + 1)] == hashlib.sha256(d[col]).digest()
+	           for i, col in enumerate(_BLOBS))
 
 
 def _drive_copy(conn, db, version, rowid):
 	"""{column: value} of the row as the drive holds the main file, or None when it cannot be found or parsed there."""
-	t = table(version)
+	tbl = table(version)
 	try:
-		cols = [r[1] for r in conn.execute(f'PRAGMA table_info({t})')]
-		return dict(zip(cols, drive_read.row(db, drive_read.root_page(conn, t), rowid)))
+		cols = [info[1] for info in conn.execute(f'PRAGMA table_info({tbl})')]
+		return dict(zip(cols, drive_read.row(db, drive_read.root_page(conn, tbl), rowid)))
 	except (KeyError, ValueError, OSError, sqlite3.Error):
 		return None
 
@@ -508,9 +488,9 @@ def _drive_copy(conn, db, version, rowid):
 def _select(conn, version, where, args, blobs=()):
 	"""{column: value} dicts of the verified rows matching where: the metadata, plus the named blobs. Taken as they
 	are: the checks are verify_request (before a request uses rows) and the background scan, never a read."""
-	sel = _META + tuple(blobs)
-	return [dict(zip(sel, r)) for r in conn.execute(
-		f'SELECT {", ".join(sel)} FROM {table(version)} WHERE verified = 1 AND ({where})', args).fetchall()]
+	columns = _META + tuple(blobs)
+	return [dict(zip(columns, values)) for values in conn.execute(
+		f'SELECT {", ".join(columns)} FROM {table(version)} WHERE verified = 1 AND ({where})', args).fetchall()]
 
 
 def _decode(time_blob, good_blob, signal_blob=None, version=None):
@@ -529,24 +509,26 @@ def preprocess(cdf_path, key, probe=None):
 	"""Archived(recorded, good, signal) of one B or E CDF, from ONE open of it held until everything is read:
 	ffttest._burst_records gives every record's time (what _recorded_sample_times reads), the quality-good mask and
 	the field, and the good records' field is the FFT input exactly as read_burst_data and _compute_file_ffts take it.
-	The open skips validation (cdf_file's checksum pass): acquisition validated the file once already (Graham,
-	2026-10-29). Raises when the CDF cannot be read."""
+	The open skips validation (cdf_file's checksum pass): acquisition validated the file already. Raises when the
+	CDF cannot be read."""
 	import ffttest
 	from cdf_file import open_cdf
-	f = key[0]
-	if f not in ARCHIVED_FIELDS:
+	field = key[0]
+	if field not in ARCHIVED_FIELDS:
 		raise ValueError(f'only B and E burst files are archived, not {key!r}')
 	if probe is None:
 		probe = ffttest._burst_cdf_name(cdf_path)[0]
-	with open_cdf(cdf_path, validate=False) as cdf:     # no checksum pass: acquisition validated it
-		time, var, good = ffttest._burst_records(cdf, cdf_path, f, probe)
-	recorded = np.asarray(time.as_unit('ns').asi8, dtype=np.int64)
+	with open_cdf(cdf_path, validate=False) as cdf:
+		record_times, vectors, good = ffttest._burst_records(cdf, cdf_path, field, probe)
+	recorded = np.asarray(record_times.as_unit('ns').asi8, dtype=np.int64)
 	good = np.asarray(good, dtype=bool)
-	v = var[good]
-	return Archived(recorded, good, signal_of(v[:, 0], v[:, 1], v[:, 2]))
+	good_vectors = vectors[good]
+	return Archived(recorded, good, signal_of(good_vectors[:, 0], good_vectors[:, 1], good_vectors[:, 2]))
 
 
 def _row_of(cdf_path, pre, st):
+	"""The table row of one preprocessed CDF (pre, an Archived; st, the CDF's stat): its metadata, blobs and
+	digests, not yet verified."""
 	times = pre.times
 	row = {
 		'name': os.path.basename(cdf_path), 'cdf_size': st.st_size, 'cdf_mtime_ns': st.st_mtime_ns,
@@ -565,6 +547,7 @@ _stop = None     # in an archiving pool worker: the run's stop flag (a multiproc
 
 
 def _init_worker(stop):
+	"""Pool initializer: keep the run's stop flag for _stopping()."""
 	global _stop
 	_stop = stop
 
@@ -582,16 +565,17 @@ def _preprocess_job(job):
 		return cdf_path, None, CANCELLED
 	try:
 		before = os.stat(cdf_path)
-		pre = preprocess(cdf_path, key, probe)
+		archived = preprocess(cdf_path, key, probe)
 		if _stopping():
 			return cdf_path, None, CANCELLED
 		after = os.stat(cdf_path)
 		if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
 			return cdf_path, None, 'the CDF changed while it was read'
-		row = _row_of(cdf_path, pre, after)
-		back = _decode(row['time_blob'], row['good_blob'], row['signal_blob'])
-		if not (np.array_equal(back.recorded, pre.recorded) and np.array_equal(back.good, pre.good)
-		        and np.array_equal(back.signal.view(np.uint32), pre.signal.view(np.uint32))):
+		row = _row_of(cdf_path, archived, after)
+		decoded = _decode(row['time_blob'], row['good_blob'], row['signal_blob'])
+		# the signal is compared as bits, so a NaN matches itself
+		if not (np.array_equal(decoded.recorded, archived.recorded) and np.array_equal(decoded.good, archived.good)
+		        and np.array_equal(decoded.signal.view(np.uint32), archived.signal.view(np.uint32))):
 			return cdf_path, None, 'the encoded row does not decode to the arrays it was made from'
 		return cdf_path, row, None
 	except Exception as exc:  # noqa: BLE001 -- the caller logs it and keeps the CDF
@@ -602,12 +586,9 @@ def _preprocess_job(job):
 # writing
 # ---------------------------------------------------------------------------
 
-# archive_cdfs stores rows in batches (Graham, 2026-11-03: "Go for that batched verification"): a batch is flushed
-# once it holds this many rows or this many bytes of blobs, and at the end. One store per row cost ~0.38 s on E:
-# (three syncs, a checkpoint and a fresh connection each); a batch pays the syncs and the checkpoint once. Measured on
-# E: (venv, MMS1 2016-02-01, 26 B + 26 E CDFs; _wsl_scratch/archive_batch_timing_venv.py): the store took 20.5 s one
-# row at a time and 9.3 s batched; batches of 8 overlap the preprocessing pool better than 32 (archive_cdfs 13.5 s
-# for both fields against 16.2 s; one row at a time, 23.7 s).
+# archive_cdfs stores rows in batches: a batch is flushed once it holds this many rows or this many bytes of blobs,
+# and at the end. Each store pays for its syncs, a checkpoint and a fresh connection, so storing rows in batches pays
+# them once a batch. Small batches overlap the preprocessing pool better than large ones.
 STORE_BATCH_ROWS = 8
 STORE_BATCH_BYTES = 128 * 1024 * 1024
 _SQL_VARS = 500                  # names or rowids per IN (...): under SQLite's bound-parameter limit
@@ -616,18 +597,18 @@ _SQL_VARS = 500                  # names or rowids per IN (...): under SQLite's 
 def _drive_copies(conn, db, version, rowids):
 	"""{rowid: {column: value}} of these rows as the drive holds the main file, read through one uncached handle. A
 	row that cannot be found or parsed there is left out; so is every row when the file cannot be opened."""
-	t = table(version)
+	tbl = table(version)
 	try:
-		cols = [r[1] for r in conn.execute(f'PRAGMA table_info({t})')]
-		got = drive_read.rows(db, drive_read.root_page(conn, t), rowids)
+		cols = [info[1] for info in conn.execute(f'PRAGMA table_info({tbl})')]
+		by_rowid = drive_read.rows(db, drive_read.root_page(conn, tbl), rowids)
 	except (KeyError, ValueError, OSError, sqlite3.Error):
 		return {}
-	return {r: dict(zip(cols, v)) for r, v in got.items() if not isinstance(v, Exception)}
+	return {rowid: dict(zip(cols, values)) for rowid, values in by_rowid.items() if not isinstance(values, Exception)}
 
 
 def _store_rows(db, rows):
 	"""Insert (or replace) these rows in one transaction, checkpoint them into the database's main file once, read
-	each back FROM THE DRIVE (past the Windows cache, in the venv; one handle for the batch, every row read by itself)
+	each back FROM THE DRIVE (past the Windows cache on native Windows; one handle for the batch, each row read alone)
 	and mark verified, in one more transaction, each row whose every blob, number and digest came back exactly as the
 	row in memory holds it. All on one connection, kept open: see drive_read's caller rules. Returns one bool per row,
 	True when verified. A row whose drive copy differs or cannot be read stays unverified, so its CDF stays and the
@@ -635,37 +616,40 @@ def _store_rows(db, rows):
 	finishing leaves the whole batch unverified."""
 	if not rows:
 		return []
-	t = table()
+	tbl = table()
 	with _write_lock, _db(db, create=True) as conn:
 		for row in rows:
 			cols = list(row)
-			conn.execute(f'INSERT OR REPLACE INTO {t} ({", ".join(cols)}) VALUES ({", ".join("?" * len(cols))})',
-			             [row[c] for c in cols])
+			conn.execute(f'INSERT OR REPLACE INTO {tbl} ({", ".join(cols)}) VALUES ({", ".join("?" * len(cols))})',
+			             [row[col] for col in cols])
 		conn.commit()
-		busy = conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]   # (0, -1, -1) when not in WAL mode
+		# (busy, WAL pages, pages checkpointed): busy is 1 when a reader kept the checkpoint from finishing.
+		# (0, -1, -1) when not in WAL mode.
+		busy = conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]
 		if busy:
 			return [False] * len(rows)
 		names = [row['name'] for row in rows]
-		ids = {}
+		rowid_of = {}
 		for i in range(0, len(names), _SQL_VARS):
 			chunk = names[i:i + _SQL_VARS]
-			ids.update(conn.execute(f'SELECT name, rowid FROM {t} WHERE name IN ({", ".join("?" * len(chunk))})',
-			                        chunk).fetchall())
-		back = _drive_copies(conn, db, None, sorted(set(ids.values())))
-		ok = []
+			rowid_of.update(conn.execute(
+				f'SELECT name, rowid FROM {tbl} WHERE name IN ({", ".join("?" * len(chunk))})', chunk).fetchall())
+		drive_rows = _drive_copies(conn, db, None, sorted(set(rowid_of.values())))
+		verified = []
 		for row in rows:
-			d = back.get(ids.get(row['name']))
-			ok.append(d is not None and all(d.get(c) == row[c] for c in row if c != 'verified'))
-		good = [ids[row['name']] for row, k in zip(rows, ok) if k]
-		for i in range(0, len(good), _SQL_VARS):
-			chunk = good[i:i + _SQL_VARS]
-			conn.execute(f'UPDATE {t} SET verified = 1 WHERE rowid IN ({", ".join("?" * len(chunk))})', chunk)
+			drive_row = drive_rows.get(rowid_of.get(row['name']))
+			verified.append(drive_row is not None
+			                and all(drive_row.get(col) == row[col] for col in row if col != 'verified'))
+		verified_rowids = [rowid_of[row['name']] for row, is_verified in zip(rows, verified) if is_verified]
+		for i in range(0, len(verified_rowids), _SQL_VARS):
+			chunk = verified_rowids[i:i + _SQL_VARS]
+			conn.execute(f'UPDATE {tbl} SET verified = 1 WHERE rowid IN ({", ".join("?" * len(chunk))})', chunk)
 		conn.commit()
 		now = time.monotonic()
-		for row, k in zip(rows, ok):
-			if k:
-				_checked[(db, t, ids[row['name']], row['name'])] = now   # just read from the drive: checked
-		return ok
+		for row, is_verified in zip(rows, verified):
+			if is_verified:
+				_checked[(db, tbl, rowid_of[row['name']], row['name'])] = now   # just read from the drive: checked
+		return verified
 
 
 def _store(db, row):
@@ -684,16 +668,16 @@ def archive_cdfs(paths, key, delete=None, log=print, cancelled=None, max_workers
 	if key[0] not in ARCHIVED_FIELDS or not enabled():
 		return out
 	delete = delete_enabled() if delete is None else delete
-	todo, ready = [], []
+	to_archive, archived_paths = [], []
 	for path in dict.fromkeys(paths):
 		if not os.path.exists(path) or _split(path) is None:
 			continue
-		(ready if current(path) is not None else todo).append(path)
-	if not todo and not (delete and ready):
+		(archived_paths if current(path) is not None else to_archive).append(path)
+	if not to_archive and not (delete and archived_paths):
 		return out
-	if todo:
-		log(f'Archiving {len(todo)} {key[0]} CDF(s) (preprocessing version {PREPROC_VERSION}) ...')
-	jobs = [(p, key[0], None) for p in todo]
+	if to_archive:
+		log(f'Archiving {len(to_archive)} {key[0]} CDF(s) (preprocessing version {PREPROC_VERSION}) ...')
+	jobs = [(path, key[0], None) for path in to_archive]
 
 	def results():
 		"""(path, row, err) per job as each finishes. A cancel is seen within half a second: the queued jobs are
@@ -707,50 +691,51 @@ def archive_cdfs(paths, key, delete=None, log=print, cancelled=None, max_workers
 		import multiprocessing
 		from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 		import ffttest
-		workers = max_workers or min(ffttest.MAX_POOL_WORKERS, len(jobs))
+		n_workers = max_workers or min(ffttest.MAX_POOL_WORKERS, len(jobs))
 		ctx = multiprocessing.get_context()
 		stop = ctx.Event()
-		with ProcessPoolExecutor(max_workers=workers, mp_context=ctx, initializer=_init_worker,
+		with ProcessPoolExecutor(max_workers=n_workers, mp_context=ctx, initializer=_init_worker,
 		                         initargs=(stop,)) as pool:
-			pending = {pool.submit(_preprocess_job, job) for job in jobs}
+			unfinished = {pool.submit(_preprocess_job, job) for job in jobs}
 			try:
-				while pending:
-					done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
-					for fut in done:
-						yield fut.result()
+				while unfinished:
+					finished, unfinished = wait(unfinished, timeout=0.5, return_when=FIRST_COMPLETED)
+					for future in finished:
+						yield future.result()
 					if cancelled():
 						return
 			finally:
-				# a cancel, or the loop below stopped reading: nothing else starts, nothing running carries on
+				# a cancel, or the caller stopped reading: nothing else starts, nothing running carries on
 				stop.set()
-				for fut in pending:
-					fut.cancel()
+				for future in unfinished:
+					future.cancel()
 
-	pending = []                     # (path, row) preprocessed and not yet stored: flushed as one batch per archive
+	unstored = []                    # (path, row) preprocessed and not yet stored: flushed as one batch per archive
 
 	def flush():
+		"""Store the unstored rows, one batch per archive, and count what verified."""
 		by_db = {}
-		for path, row in pending:
+		for path, row in unstored:
 			by_db.setdefault(db_path(_split(path)[0]), []).append((path, row))
-		pending.clear()
+		unstored.clear()
 		for db, items in by_db.items():
 			err = None
 			try:
-				oks = _store_rows(db, [row for _p, row in items])
+				verified = _store_rows(db, [row for _p, row in items])
 			except ArchiveVersionError:
 				raise
 			except (sqlite3.Error, OSError) as exc:
-				oks, err = [False] * len(items), f'{type(exc).__name__}: {exc}'
-			for (path, row), ok in zip(items, oks):
-				if not ok:
+				verified, err = [False] * len(items), f'{type(exc).__name__}: {exc}'
+			for (path, row), is_verified in zip(items, verified):
+				if not is_verified:
 					out['failed'] += 1
 					log(f'  {os.path.basename(path)}: the archive row did not read back as written '
 					    f'({err or "mismatch"}); the CDF stays.')
 					continue
 				out['archived'] += 1
 				out['bytes_cdf'] += row['cdf_size']
-				out['bytes_stored'] += sum(len(row[c]) for c in _BLOBS)
-				ready.append(path)
+				out['bytes_stored'] += sum(len(row[col]) for col in _BLOBS)
+				archived_paths.append(path)
 
 	for path, row, err in results():
 		if cancelled():
@@ -761,12 +746,12 @@ def archive_cdfs(paths, key, delete=None, log=print, cancelled=None, max_workers
 			out['failed'] += 1
 			log(f'  {os.path.basename(path)}: not archived ({err}); the CDF stays.')
 			continue
-		pending.append((path, row))
-		if (len(pending) >= STORE_BATCH_ROWS
-		        or sum(len(r[c]) for _p, r in pending for c in _BLOBS) >= STORE_BATCH_BYTES):
+		unstored.append((path, row))
+		if (len(unstored) >= STORE_BATCH_ROWS
+		        or sum(len(batch_row[col]) for _p, batch_row in unstored for col in _BLOBS) >= STORE_BATCH_BYTES):
 			flush()
 	if not cancelled():
-		flush()                      # on a cancel the unstored rows are dropped: their CDFs stay, as said below
+		flush()                      # on a cancel the unstored rows are dropped: their CDFs stay
 	if cancelled():
 		log('Archiving cancelled; the CDFs not yet archived stay on disk, and so do the ones archived: the next '
 		    'acquisition deletes those without reading them again.')
@@ -774,7 +759,7 @@ def archive_cdfs(paths, key, delete=None, log=print, cancelled=None, max_workers
 		log(f'Archived {out["archived"]} CDF(s): {out["bytes_cdf"] / 1e6:.0f} MB of CDF kept as '
 		    f'{out["bytes_stored"] / 1e6:.1f} MB ({out["bytes_cdf"] / max(out["bytes_stored"], 1):.1f}x smaller).')
 	if delete:
-		for path in ready:
+		for path in archived_paths:
 			if cancelled():
 				break
 			if current(path) is None:              # deleted only behind a verified, current row
@@ -797,33 +782,32 @@ def archive_cdfs(paths, key, delete=None, log=print, cancelled=None, max_workers
 # ---------------------------------------------------------------------------
 
 def forget(data_dir, names, log=print):
-	"""Delete these CDF names' rows from the current table of data_dir's archive; returns how many went. For the
-	whole-mission census, which deletes each chunk's data before the next (2026-11-04): with the archive on it is the
-	rows, not the CDFs, that hold the chunk (about 2.9 TB of archive for the whole mission, more than E: holds). The
-	file does not shrink; the next chunk's rows reuse the freed pages."""
+	"""Delete these CDF names' rows from the current table of data_dir's archive; returns how many went. Used by the
+	whole-mission census, which deletes each chunk's data before the next: with the archive on, the rows, not the
+	CDFs, hold the chunk's data. The file does not shrink; later rows reuse the freed pages."""
 	names = sorted(set(names))
 	db = db_path(data_dir)
 	if not names or not os.path.exists(db):
 		return 0
-	gone = 0
+	n_deleted = 0
 	with _db(db) as conn:
 		if not _has_table(conn):
 			return 0
-		t = table()
+		tbl = table()
 		with _write_lock:
 			for i in range(0, len(names), 500):
-				part = names[i:i + 500]
-				cur = conn.execute(f'DELETE FROM {t} WHERE name IN ({",".join("?" * len(part))})', part)
-				gone += cur.rowcount
+				chunk = names[i:i + 500]
+				cursor = conn.execute(f'DELETE FROM {tbl} WHERE name IN ({",".join("?" * len(chunk))})', chunk)
+				n_deleted += cursor.rowcount
 			conn.commit()
-	log(f'Archive: {gone} row(s) deleted of {len(names)} name(s) asked.')
-	return gone
+	log(f'Archive: {n_deleted} row(s) deleted of {len(names)} name(s) asked.')
+	return n_deleted
 
 
 def _lookup(path, cols=()):
 	"""(metadata dict, values of cols) of the verified current-version row standing for this CDF path, or None:
 	archive off, path not in the download layout, not archived, or an on-disk CDF of that name whose size or mtime
-	is not the one it was archived from (new bytes under the old name are preprocessed again)."""
+	is not the one it was archived from (new bytes under that name are preprocessed again)."""
 	if not enabled():
 		return None
 	parts = _split(path)
@@ -836,9 +820,9 @@ def _lookup(path, cols=()):
 		rows = _select(conn, None, 'name = ?', (parts[1],), cols)
 	if not rows:
 		return None
-	got = rows[0]
-	meta = {c: got[c] for c in _META}
-	values = tuple(got[c] for c in cols)
+	row = rows[0]
+	meta = {col: row[col] for col in _META}
+	values = tuple(row[col] for col in cols)
 	try:
 		st = os.stat(path)
 	except OSError:
@@ -875,8 +859,8 @@ def scan(data_dir, inst, mode, probe):
 	with _db(db) as conn:
 		if not _readable(conn, db):
 			return []
-		names = [m['name'] for m in _select(conn, None, 'name GLOB ?', (_name_glob(probe, inst, mode),))]
-	return [(ffttest._burst_cdf_name(n)[3], virtual_path(data_dir, inst, mode, probe, n)) for n in names]
+		names = [row['name'] for row in _select(conn, None, 'name GLOB ?', (_name_glob(probe, inst, mode),))]
+	return [(ffttest._burst_cdf_name(name)[3], virtual_path(data_dir, inst, mode, probe, name)) for name in names]
 
 
 def held(data_dir, inst, mode, probe):
@@ -887,33 +871,28 @@ def held(data_dir, inst, mode, probe):
 	with _db(db) as conn:
 		if not _readable(conn, db):
 			return {}
-		return {m['name']: m['cdf_size']
-		        for m in _select(conn, None, 'name GLOB ?', (_name_glob(probe, inst, mode),))}
+		return {row['name']: row['cdf_size']
+		        for row in _select(conn, None, 'name GLOB ?', (_name_glob(probe, inst, mode),))}
 
 
 # ---------------------------------------------------------------------------
 # later verification: per request, and the background scan
 # ---------------------------------------------------------------------------
 #
-# Graham, 2026-11-03: "An impartial verification of used data is unacceptable. I would rather have an option to
-# verify each request. You may add the global scan in the background ... the per request pass should take precedence
-# and the launch pass resumes after the request."
-#
 #   verify_request   every archived row a request is about to use, checked from the drive before any of it is used.
-#                    On (archive.verify_each_request; default false since Graham, 2026-11-03: "Turn per request
-#                    verify off"), no request uses a row this session has not
-#                    checked, so what a request uses is verified whole, never in part.
+#                    When on (archive.verify_each_request, default off), no request uses a row this session has not
+#                    checked, so what a request uses is verified whole, never in part. It takes precedence over the
+#                    background scan.
 #   background scan  every row of the archive, in a thread started at launch (archive.verify_on_launch, default
-#                    true). While any request is open (request()), it waits between rows, and carries on from the
+#                    on). While any request is open (request()), it waits between rows, and carries on from the
 #                    row it stopped at when the last request closes. Across launches it carries on from the row the
 #                    last scan reached; at the end it wraps to the beginning and goes on, lap after lap, until the
 #                    app closes or cancels it.
 #
-# Both read a row from the drive (past the Windows cache in the venv) and compare it with the digests stored when it
-# was written. The scan never stops on its own (Graham, 2026-11-03: "The global scan should not stop once it's
-# wrapped around, it should continue forever"): each lap reads every row again, except rows a request checked during
-# that lap. A request does not re-read a row already checked this session, by a request or by the scan: a verified
-# row is never rewritten in place (a new download of the file is a new row, with a new rowid).
+# Both read a row from the drive (past the Windows cache on native Windows) and compare it with the digests stored
+# when it was written. The scan never stops on its own: each lap reads every row again, except rows a request checked
+# during that lap. A request does not re-read a row already checked this session, by a request or by the scan: a
+# verified row is never rewritten in place (a new download of the file is a new row, with a new rowid).
 
 _SCAN_POSITION = ('CREATE TABLE IF NOT EXISTS scan_position '
                   '(tbl TEXT PRIMARY KEY, last_rowid INTEGER NOT NULL, updated_ns INTEGER NOT NULL)')
@@ -929,8 +908,7 @@ def verify_on_launch():
 
 
 def verify_each_request():
-	"""Whether every request verifies the rows it uses first: archive.verify_each_request, off unless set true
-	(Graham, 2026-11-03: "Turn per request verify off"), and
+	"""Whether every request verifies the rows it uses first: archive.verify_each_request, off unless set true, and
 	never while the archive is off."""
 	return enabled() and bool((app_config.load().get('archive') or {}).get('verify_each_request', False))
 
@@ -960,91 +938,91 @@ def _wait_for_requests(cancelled):
 	return waited
 
 
-def _check_row(conn, db, t, root, cols, rowid, name, attempts):
-	"""('intact' | 'bad' | 'unreadable', MB, why) for one row read from the drive, read again on a failure."""
+def _check_row(conn, db, tbl, root, cols, rowid, name, attempts):
+	"""('intact' | 'bad' | 'unreadable', MB, why) for one row read from the drive, read again on a failure, up to
+	attempts reads in all."""
 	verdict, why = 'bad', ''
 	for _ in range(attempts):
 		try:
-			d = dict(zip(cols, drive_read.row(db, root, rowid)))
+			drive_row = dict(zip(cols, drive_read.row(db, root, rowid)))
 		except OSError as exc:
 			verdict, why = 'unreadable', f'{type(exc).__name__}: {exc}'
 			continue
 		except (KeyError, ValueError) as exc:
 			verdict, why = 'bad', f'{type(exc).__name__}: {exc}'
 			continue
-		if d.get('name') == name and _intact(d):
-			_checked[(db, t, rowid, name)] = time.monotonic()
-			return 'intact', sum(len(d[c]) for c in _BLOBS) / 1e6, ''
+		if drive_row.get('name') == name and _intact(drive_row):
+			_checked[(db, tbl, rowid, name)] = time.monotonic()
+			return 'intact', sum(len(drive_row[col]) for col in _BLOBS) / 1e6, ''
 		verdict, why = 'bad', 'its digests do not match what the drive holds'
 	return verdict, 0.0, why
 
 
-def _scan_position(conn, t):
-	"""The rowid the background scan of table t last reached, 0 when it never ran. Kept in the archive itself
+def _scan_position(conn, tbl):
+	"""The rowid the background scan of table tbl last reached, 0 when it never ran. Kept in the archive itself
 	(scan_position), so it survives restarts."""
 	conn.execute(_SCAN_POSITION)
-	row = conn.execute('SELECT last_rowid FROM scan_position WHERE tbl = ?', (t,)).fetchone()
+	row = conn.execute('SELECT last_rowid FROM scan_position WHERE tbl = ?', (tbl,)).fetchone()
 	return row[0] if row else 0
 
 
-def _save_scan_position(conn, t, rowid):
+def _save_scan_position(conn, tbl, rowid):
 	with _write_lock:
 		conn.execute('INSERT OR REPLACE INTO scan_position (tbl, last_rowid, updated_ns) VALUES (?, ?, ?)',
-		             (t, rowid, time.time_ns()))
+		             (tbl, rowid, time.time_ns()))
 		conn.commit()
 
 
 def _done(key, since):
 	"""Checked intact this session -- at or after `since` when it is given (the scan's lap start)."""
-	at = _checked.get(key)
-	return at is not None and (since is None or at >= since)
+	checked_at = _checked.get(key)
+	return checked_at is not None and (since is None or checked_at >= since)
 
 
 def _verify_rows(db, version, where, args, log, cancelled, attempts, pause, label, resume=False, since=None):
 	"""Check the verified rows matching where, in rowid order; delete each that stays bad. pause: wait between rows
-	while a request is open (the background scan). resume (the background scan, Graham 2026-11-03: "it can start
-	where it left off, but it's going to need to start from the beginning when it gets to the end"): start after the
-	row the last scan reached, go to the end, then from the beginning up to that row -- one lap -- saving the row
-	reached every 30 s, on a cancel and at the end. since: a row checked at or after it is skipped (None: checked at
-	all this session). Returns the counts, with the deleted names."""
+	while a request is open (the background scan). resume (the background scan): start after the row the last scan
+	reached, go to the end, then from the beginning up to that row -- one lap -- saving the row reached every 30 s,
+	on a cancel and at the end. since: a row checked at or after it is skipped (None: checked at all this session).
+	Returns the counts, with the deleted names."""
 	out = {'rows': 0, 'intact': 0, 'skipped': 0, 'deleted': 0, 'unreadable': 0, 'MB': 0.0, 'seconds': 0.0,
 	       'cancelled': False, 'paused': 0, 'deleted_names': [], 'started_after': 0}
-	t0 = last = time.perf_counter()
+	started = last_report = time.perf_counter()
 	with _db(db) as conn:
 		if not _readable(conn, db, version):
 			return out
-		t = table(version)
-		rows = conn.execute(f'SELECT rowid, name FROM {t} WHERE verified = 1 AND ({where}) ORDER BY rowid',
+		tbl = table(version)
+		rows = conn.execute(f'SELECT rowid, name FROM {tbl} WHERE verified = 1 AND ({where}) ORDER BY rowid',
 		                    args).fetchall()
 		if resume:
-			start = out['started_after'] = _scan_position(conn, t)
-			rows = [r for r in rows if r[0] > start] + [r for r in rows if r[0] <= start]
+			position = out['started_after'] = _scan_position(conn, tbl)
+			rows = [r for r in rows if r[0] > position] + [r for r in rows if r[0] <= position]
 		out['rows'] = len(rows)
-		fresh = sum(not _done((db, t, r, n), since) for r, n in rows)
-		if not fresh:
+		n_unchecked = sum(not _done((db, tbl, rowid, name), since) for rowid, name in rows)
+		if not n_unchecked:
 			out['skipped'] = len(rows)
 			if resume and rows:
-				_save_scan_position(conn, t, rows[-1][0])
+				_save_scan_position(conn, tbl, rows[-1][0])
 			return out
-		log(f'{label}: verifying {fresh} archived file(s) from the drive'
-		    + (f' ({len(rows) - fresh} already checked)' if fresh < len(rows) else '')
+		log(f'{label}: verifying {n_unchecked} archived file(s) from the drive'
+		    + (f' ({len(rows) - n_unchecked} already checked)' if n_unchecked < len(rows) else '')
 		    + (f', starting after row {out["started_after"]}' if resume and out['started_after'] else '') + ' ...')
-		root = drive_read.root_page(conn, t)
-		cols = [r[1] for r in conn.execute(f'PRAGMA table_info({t})')]
+		root = drive_read.root_page(conn, tbl)
+		cols = [info[1] for info in conn.execute(f'PRAGMA table_info({tbl})')]
 		reached = None
-		for done, (rowid, name) in enumerate(rows):
+		for n_done, (rowid, name) in enumerate(rows):
 			if pause and _wait_for_requests(cancelled):
 				out['paused'] += 1
 			if cancelled():
 				out['cancelled'] = True
-				log(f'{label}: cancelled after {done} of {len(rows)} file(s); the rest stay as they are'
+				log(f'{label}: cancelled after {n_done} of {len(rows)} file(s); the rest stay as they are'
 				    + ('; the next scan carries on from here.' if resume else '.'))
 				break
-			if _done((db, t, rowid, name), since):              # checked already, maybe by a request just now
+			if _done((db, tbl, rowid, name), since):            # checked already, maybe by a request just now
 				out['skipped'] += 1
 				reached = rowid
 				continue
-			verdict, mb, why = _check_row(conn, db, t, root, cols, rowid, name, attempts)
+			verdict, mb, why = _check_row(conn, db, tbl, root, cols, rowid, name, attempts)
 			if verdict == 'intact':
 				out['intact'] += 1
 				out['MB'] += mb
@@ -1053,21 +1031,21 @@ def _verify_rows(db, version, where, args, log, cancelled, attempts, pause, labe
 				log(f'  {name}: could not be read from the drive ({why}); kept, checked again next time.')
 			else:
 				with _write_lock:
-					conn.execute(f'DELETE FROM {t} WHERE rowid = ?', (rowid,))
+					conn.execute(f'DELETE FROM {tbl} WHERE rowid = ?', (rowid,))
 					conn.commit()
 				out['deleted'] += 1
 				out['deleted_names'].append(name)
 				log(f'  {name}: corrupt on the drive ({why}); deleted from the archive, so it is downloaded again.')
 			reached = rowid
 			now = time.perf_counter()
-			if now - last >= 30:
-				last = now
+			if now - last_report >= 30:
+				last_report = now
 				if resume:
-					_save_scan_position(conn, t, reached)
-				log(f'  {label}: {done + 1} of {len(rows)} checked ({out["MB"]:.0f} MB, {now - t0:.0f} s)')
+					_save_scan_position(conn, tbl, reached)
+				log(f'  {label}: {n_done + 1} of {len(rows)} checked ({out["MB"]:.0f} MB, {now - started:.0f} s)')
 		if resume and reached is not None:
-			_save_scan_position(conn, t, reached)
-	out['seconds'] = round(time.perf_counter() - t0, 1)
+			_save_scan_position(conn, tbl, reached)
+	out['seconds'] = round(time.perf_counter() - started, 1)
 	out['MB'] = round(out['MB'], 1)
 	log(f'{label}: {out["intact"]} intact, {out["deleted"]} deleted as corrupt, {out["unreadable"]} unreadable, '
 	    f'{out["skipped"]} already checked; {out["seconds"]:.0f} s.')
@@ -1087,19 +1065,19 @@ def verify_request(paths, log=print, cancelled=None, attempts=2):
 	if not enabled():
 		return total
 	by_db = {}
-	for p in dict.fromkeys(paths):
-		parts = _split(p)
+	for path in dict.fromkeys(paths):
+		parts = _split(path)
 		if parts is not None:
 			by_db.setdefault(db_path(parts[0]), []).append(parts[1])
 	for db, names in by_db.items():
 		for i in range(0, len(names), 500):                    # SQLite's bound-parameter limit
 			chunk = names[i:i + 500]
-			got = _verify_rows(db, None, f'name IN ({", ".join("?" * len(chunk))})', chunk, log, cancelled,
-			                   attempts, pause=False, label='Request check')
-			for k in ('rows', 'intact', 'skipped', 'deleted', 'unreadable', 'MB', 'seconds'):
-				total[k] += got[k]
-			total['deleted_names'] += got['deleted_names']
-			if got['cancelled']:
+			counts = _verify_rows(db, None, f'name IN ({", ".join("?" * len(chunk))})', chunk, log, cancelled,
+			                      attempts, pause=False, label='Request check')
+			for count in ('rows', 'intact', 'skipped', 'deleted', 'unreadable', 'MB', 'seconds'):
+				total[count] += counts[count]
+			total['deleted_names'] += counts['deleted_names']
+			if counts['cancelled']:
 				total['cancelled'] = True
 				return total
 	return total
@@ -1112,7 +1090,7 @@ def verify_archive(data_dir, log=print, cancelled=None, version=None, attempts=2
 	runs to the end, then wraps to the beginning and stops when it has been round once. BackgroundScan runs lap after
 	lap. Rows checked by a request during this lap are skipped; rows checked before it are read again.
 	A row that stays bad is deleted, so the file counts as not archived and is downloaded again when its range is
-	next requested; a row the drive cannot be read for is kept. About 26 MB/s on E: (venv, 2026-11-03).
+	next requested; a row the drive cannot be read for is kept.
 	Returns {'rows', 'intact', 'skipped', 'deleted', 'unreadable', 'MB', 'seconds', 'cancelled', 'paused',
 	'deleted_names', 'started_after'}."""
 	return _verify_rows(db_path(data_dir), version, '1', (), log, cancelled or (lambda: False), attempts, pause,
@@ -1120,11 +1098,10 @@ def verify_archive(data_dir, log=print, cancelled=None, version=None, attempts=2
 
 
 class BackgroundScan:
-	"""The background scan: verify_archive lap after lap in a daemon thread, forever, until cancel() (Graham,
-	2026-11-03: "it should continue forever"). Started by the app at launch when verify_on_launch() says so. Each lap
-	re-lists the rows, so files archived meanwhile join the next lap. A lap that takes less than min_lap_s is followed
-	by a wait for the rest of it, so a small or empty archive is not read in a tight loop. result holds the last lap's
-	counts, laps how many have finished."""
+	"""The background scan: verify_archive lap after lap in a daemon thread, forever, until cancel(). Started by
+	the app at launch when verify_on_launch() says so. Each lap re-lists the rows, so files archived meanwhile join
+	the next lap. A lap that takes less than min_lap_s is followed by a wait for the rest of it, so a small or empty
+	archive is not read in a tight loop. result holds the last lap's counts, laps how many have finished."""
 
 	def __init__(self, data_dir, log=print, min_lap_s=60.0):
 		self._stop = threading.Event()
@@ -1137,12 +1114,12 @@ class BackgroundScan:
 	def _run(self, data_dir, log, min_lap_s):
 		try:
 			while not self._stop.is_set():
-				t0 = time.monotonic()
+				lap_start = time.monotonic()
 				self.result = verify_archive(data_dir, log=log, cancelled=self._stop.is_set)
 				if self.result['cancelled']:
 					break
 				self.laps += 1
-				self._stop.wait(max(0.0, min_lap_s - (time.monotonic() - t0)))
+				self._stop.wait(max(0.0, min_lap_s - (time.monotonic() - lap_start)))
 		except Exception as exc:  # noqa: BLE001 -- a failed scan is logged; the app goes on
 			self.error = exc
 			log(f'Archive scan stopped: {type(exc).__name__}: {exc}')
@@ -1176,6 +1153,7 @@ def query(data_dir, probe=None, field=None, mode=None, start=None, end=None, ver
 
 
 def _query(conn, db, probe, field, mode, start, end, version):
+	"""query() on an open connection."""
 	import ffttest
 	if not _readable(conn, db, version):
 		return []
@@ -1191,30 +1169,32 @@ def _query(conn, db, probe, field, mode, start, end, version):
 		where.append('good_last_ns >= ?')
 		args.append(_ns(start))
 	rows = _select(conn, version, ' AND '.join(where), args)
-	return sorted(rows, key=lambda m: (ffttest._burst_cdf_name(m['name'])[3], m['name']))
+	return sorted(rows, key=lambda row: (ffttest._burst_cdf_name(row['name'])[3], row['name']))
 
 
 def read_interval(data_dir, probe, field, start, end, version=None, mode=None):
-	"""(t int64 ns, s float32) of every good sample of one probe, field and burst mode (query's default: the field's
-	selected mode) inside [start, end], across files. One connection, closed when the reads are done."""
-	lo, hi = _ns(start), _ns(end)
+	"""(times int64 ns, signal float32) of every good sample of one probe, field and burst mode (query's default: the
+	field's selected mode) inside [start, end], across files, in time order. One connection, closed when the reads
+	are done."""
+	start_ns, end_ns = _ns(start), _ns(end)
 	db = db_path(data_dir)
-	ts, ss = [np.empty(0, np.int64)], [np.empty(0, np.float32)]
+	time_parts, signal_parts = [np.empty(0, np.int64)], [np.empty(0, np.float32)]
 	with _db(db) as conn:
 		for meta in _query(conn, db, probe, field, mode, start, end, version):
-			got = _select(conn, version, 'name = ?', (meta['name'],), _BLOBS)
-			if not got:
+			rows = _select(conn, version, 'name = ?', (meta['name'],), _BLOBS)
+			if not rows:
 				continue                                         # replaced or deleted since the query
-			a = _decode(*(got[0][c] for c in _BLOBS), version=version)
-			t = a.times
-			m = (t >= lo) & (t <= hi)
-			ts.append(t[m])
-			ss.append(a.signal[m])
-	t, s = np.concatenate(ts), np.concatenate(ss)
-	order = np.argsort(t, kind='stable')
-	return t[order], s[order]
+			archived = _decode(*(rows[0][col] for col in _BLOBS), version=version)
+			times = archived.times
+			inside = (times >= start_ns) & (times <= end_ns)
+			time_parts.append(times[inside])
+			signal_parts.append(archived.signal[inside])
+	times, signal = np.concatenate(time_parts), np.concatenate(signal_parts)
+	order = np.argsort(times, kind='stable')
+	return times[order], signal[order]
 
 
 def _ns(dt):
+	"""A datetime as int64 ns since the Unix epoch."""
 	import pandas as pd
 	return int(pd.Timestamp(dt).as_unit('ns').value)

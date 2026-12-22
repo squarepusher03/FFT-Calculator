@@ -1,14 +1,12 @@
-"""CDAWeb (NASA SPDF) as the download source for MMS burst CDFs.
+"""CDAWeb (NASA SPDF) as the download source for MMS burst CDFs (the default; the SDC is sdc.py).
 
-Graham, 2026-10-06: "Switch ALL downloads to CDAWeb at 8 at a time." Measured that evening on the same 100 files
-the SDC had delivered: CDAWeb gave 6.3 MB/s one file at a time, 12.7 MB/s four at a time and 20.0 MB/s eight at a
-time, against the SDC's 0.3-0.9 MB/s. Every file was byte-identical to the SDC's copy, and no request was refused
-or limited in any form (_wsl_scratch/cdaweb_parallel_timing.py).
+CDAWeb serves the same files as the SDC, byte for byte, many times faster, and several files at once go faster
+still; it has no rate limit the app has met.
 
 download() has acquisition's downloader signature and gives its outcomes (OK, RATE_LIMITED, FAILED). It fetches
 the files pyspedas would have fetched from the SDC for the same request -- pyspedas' burst rules, reproduced from
-pyspedas/projects/mms/mms_load_data.py and mms_files_in_interval.py, so everything that relies on them (the
-census's call windows, acquire's look-back, the refetch tail) keeps working:
+pyspedas/projects/mms/mms_load_data.py and mms_files_in_interval.py, which the census's call windows, acquire's
+look-back and the refetch tail rely on:
 
   * the listing runs from the start of t0's day -- from 23:50 the day before when t0 is within 600 s of midnight
     -- to t1 - 0.1 s at whole seconds, by each file's start stamp (listing_window)
@@ -17,18 +15,18 @@ census's call windows, acquire's look-back, the refetch tail) keeps working:
   * files land in pyspedas' layout: <data_dir>/mms<p>/<inst>/brst/l2/[<mode>/]YYYY/MM/DD/<name>
 
 CDAWeb lists a dataset by each file's data span (orig_data, by StartTime/EndTime), the SDC by the stamp in the
-file's name, and the two differ: across all 1,517,824 MMS burst files StartTime runs from 3 s before the name's
-stamp to 463 s after it (2026-10-06). A tight query missed a call's last file twice in 19 (a file named 18:10:00
-whose data starts at 18:10:03). So the query reaches QUERY_MARGIN past both ends, and the answer is cut back to the
-name stamps the SDC would list.
+file's name, and the two differ: across the MMS burst archive StartTime runs from 3 s before the name's stamp to
+463 s after it (a file named 18:10:00 may hold data from 18:10:03 on), so a query over the request's own range can
+miss its last file. The query therefore reaches QUERY_MARGIN past both ends, and the answer is cut back to the name
+stamps the SDC would list.
 
 Up to `concurrent` files download at once. Each goes to <name>.part beside its destination and is moved into place
-only when its size matches the listing and it starts with a CDF's magic number: a rate-limit or error page can
-never land under a .cdf name, the way the SDC's 429 pages once did. A 429 or 503, or any Retry-After, stops new
-files from starting and makes the call RATE_LIMITED; files that finished stay, and the retry skips them by their
-size. A cancel stops the files under way at their next block and deletes their .part files (2026-11-24); the
-files already downloaded stay. A 404 for a listed file is logged and left out: it is not there to fetch, so retrying cannot help.
-Connection errors, timeouts, other 5xx and bad transfers are retried FILE_TRIES times, then the call is FAILED.
+only when its size matches the listing and it starts with a CDF's magic number, so a rate-limit or error page can
+never land under a .cdf name. A 429 or 503, or any Retry-After, stops new files from starting and makes the call
+RATE_LIMITED; files that finished stay, and the retry skips them by their size. A cancel stops the files under way
+at their next block and deletes their .part files; the files already downloaded stay. A 404 for a listed file is
+logged and left out: it is not there to fetch, so retrying cannot help. Connection errors, timeouts, other 5xx and
+bad transfers are retried FILE_TRIES times, then the call is FAILED.
 """
 import os
 import threading
@@ -48,15 +46,17 @@ DATASETS = {('scm', 'scb'): 'MMS{p}_SCM_BRST_L2_SCB', ('scm', 'schb'): 'MMS{p}_S
 LIMIT_STATUSES = (429, 503)
 TIMEOUT = (30, 300)              # connect, read (seconds without a byte)
 FILE_TRIES = 3
-CHUNK = 1 << 20
-CDF_MAGIC = (b'\xcd\xf3', b'\xcd\xf2')     # acquisition._CDF_MAGIC
+CHUNK = 1 << 20                  # bytes per read; a cancel is checked between reads
+CDF_MAGIC = (b'\xcd\xf3', b'\xcd\xf2')     # a CDF's first bytes (v3, v2); same as acquisition._CDF_MAGIC
 REPLACE_TRIES = 5                # a virus scanner or indexer can hold a fresh file for a moment
-QUERY_MARGIN = timedelta(days=1)   # 186x the widest StartTime/name-stamp offset in the archive (463 s)
+QUERY_MARGIN = timedelta(days=1)   # far wider than the widest StartTime/name-stamp offset in the archive (463 s)
 
+# One file of a listing: stamp is the start time in its name, url where to fetch it, size its length in bytes.
 Listed = namedtuple('Listed', 'stamp name url size')
 
 
 class _Limited(Exception):
+	"""The server refused a request for rate limiting; retry_after is its Retry-After header, if any."""
 	def __init__(self, why, retry_after=None):
 		super().__init__(why)
 		self.retry_after = retry_after
@@ -72,6 +72,7 @@ session_factory = _session
 
 
 def _stamp(name):
+	"""The start time in an MMS file name: the 14 digits before '_v<version>' (YYYYmmddHHMMSS)."""
 	return datetime.strptime(name.rsplit('_v', 1)[0][-14:], '%Y%m%d%H%M%S')
 
 
@@ -97,12 +98,13 @@ def select(listed, t0):
 
 def local_path(data_dir, inst, mode, probe, name):
 	"""Where pyspedas puts a burst file (mms_load_data: ..., drate, lvl, dtype, YYYY, MM, DD)."""
-	t = _stamp(name)
+	stamp = _stamp(name)
 	return os.path.join(data_dir, f'mms{probe}', inst, 'brst', 'l2', *([mode] if mode else []),
-	                    f'{t:%Y}', f'{t:%m}', f'{t:%d}', name)
+	                    f'{stamp:%Y}', f'{stamp:%m}', f'{stamp:%d}', name)
 
 
 def dataset(inst, mode, probe):
+	"""The CDAWeb dataset ID for this burst data and probe, e.g. 'MMS1_SCM_BRST_L2_SCB'."""
 	try:
 		return DATASETS[(inst, mode)].format(p=probe)
 	except KeyError:
@@ -114,23 +116,24 @@ def list_files(session, ds, first, last):
 	"""[Listed] for every file CDAWeb has in `ds` stamped (by name) in [first, last]."""
 	url = ORIG_DATA.format(ds=ds, t0=(first - QUERY_MARGIN).strftime('%Y%m%dT%H%M%SZ'),
 	                       t1=(last + QUERY_MARGIN).strftime('%Y%m%dT%H%M%SZ'))
-	r = session.get(url, headers={'Accept': 'application/json'}, timeout=TIMEOUT)
-	if r.status_code in LIMIT_STATUSES or r.headers.get('Retry-After'):
-		raise _Limited(f'listing answered HTTP {r.status_code}', r.headers.get('Retry-After'))
-	r.raise_for_status()
-	out = []
-	for d in r.json().get('FileDescription', []):
-		name = d['Name'].rsplit('/', 1)[-1]
+	response = session.get(url, headers={'Accept': 'application/json'}, timeout=TIMEOUT)
+	if response.status_code in LIMIT_STATUSES or response.headers.get('Retry-After'):
+		raise _Limited(f'listing answered HTTP {response.status_code}', response.headers.get('Retry-After'))
+	response.raise_for_status()
+	files = []
+	for entry in response.json().get('FileDescription', []):
+		name = entry['Name'].rsplit('/', 1)[-1]          # entry['Name'] is the file's full URL
 		try:
 			stamp = _stamp(name)
 		except ValueError:
 			continue
 		if first <= stamp <= last:
-			out.append(Listed(stamp, name, d['Name'], int(d['Length'])))
-	return sorted(out)
+			files.append(Listed(stamp, name, entry['Name'], int(entry['Length'])))
+	return sorted(files)
 
 
 def _replace(src, dst):
+	"""os.replace, retried for a moment while another program holds the new file."""
 	for attempt in range(REPLACE_TRIES):
 		try:
 			os.replace(src, dst)
@@ -148,10 +151,9 @@ def _remove_quietly(path):
 		pass
 
 
-# Cancelling (Graham, 2026-11-24: "the only files that should be deleted are ones being currently downloaded and
-# output artifacts currently being generated, the rest should persist"): a download under way stops at its next
-# block and its .part is deleted; files already downloaded stay. The .part files open now are listed here so a force
-# quit can delete them too (discard_partial_downloads); a stale .part in a folder a download uses is deleted then.
+# Cancelling: a download under way stops at its next block and its .part is deleted; files already downloaded
+# stay. The .part files open now are listed here so a force quit can delete them too (discard_partial_downloads);
+# a stale .part in a folder a download uses is deleted then.
 _downloading = set()
 _downloading_lock = threading.Lock()
 
@@ -161,86 +163,93 @@ def discard_partial_downloads():
 	still held open on Windows)."""
 	with _downloading_lock:
 		paths = list(_downloading)
-	left = []
-	for p in paths:
+	not_deleted = []
+	for part_path in paths:
 		try:
-			os.remove(p)
+			os.remove(part_path)
 		except FileNotFoundError:
 			pass
 		except OSError:
-			left.append(p)
-	return left
+			not_deleted.append(part_path)
+	return not_deleted
 
 
 def _sweep_stale_parts(folder):
 	"""Delete .part files left in `folder` by a process that is gone (a crash or a force quit), not ours open now."""
 	try:
-		names = [n for n in os.listdir(folder) if n.endswith('.part')]
+		part_names = [n for n in os.listdir(folder) if n.endswith('.part')]
 	except OSError:
 		return
 	with _downloading_lock:
 		ours = set(_downloading)
-	for n in names:
-		p = os.path.join(folder, n)
-		if p not in ours:
-			_remove_quietly(p)
+	for part_name in part_names:
+		part_path = os.path.join(folder, part_name)
+		if part_path not in ours:
+			_remove_quietly(part_path)
 
 
 def _one(session, f, dest, stop, cancelled=lambda: False):
-	"""Download one file. ('ok' | 'limited' | 'not_found' | 'failed' | 'skipped' | 'cancelled', detail)."""
+	"""Download one Listed file `f` to the path `dest`, by way of dest + '.part'.
+
+	Returns (outcome, detail): 'ok' (bytes written), 'limited' ((reason, Retry-After or None)), 'not_found',
+	'failed' (the last error), 'skipped' (`stop` was set or a cancel came before it started) or 'cancelled' (bytes
+	written before the cancel). A rate limit sets `stop`, so the other downloads of the call start nothing new."""
 	import requests
-	part = dest + '.part'
-	why = ''
+	part_path = dest + '.part'
+	last_error = ''
 	for attempt in range(1, FILE_TRIES + 1):
 		if attempt > 1:
 			time.sleep(2 * (attempt - 1))
 		if stop.is_set() or cancelled():
 			return 'skipped', 'stopped before it started'
 		try:
-			with session.get(f.url, stream=True, timeout=TIMEOUT, headers={'Accept-Encoding': 'identity'}) as r:
-				if r.status_code in LIMIT_STATUSES or r.headers.get('Retry-After'):
+			with session.get(f.url, stream=True, timeout=TIMEOUT,
+			                 headers={'Accept-Encoding': 'identity'}) as response:
+				if response.status_code in LIMIT_STATUSES or response.headers.get('Retry-After'):
 					stop.set()
-					return 'limited', (f'HTTP {r.status_code}', r.headers.get('Retry-After'))
-				if r.status_code == 404:
+					return 'limited', (f'HTTP {response.status_code}', response.headers.get('Retry-After'))
+				if response.status_code == 404:
 					return 'not_found', 'HTTP 404'
-				if r.status_code != 200:
-					why = f'HTTP {r.status_code}'
-					if r.status_code >= 500:
+				if response.status_code != 200:
+					last_error = f'HTTP {response.status_code}'
+					if response.status_code >= 500:
 						continue                 # retried, after the wait at the top
-					return 'failed', why
+					return 'failed', last_error
 				os.makedirs(os.path.dirname(dest), exist_ok=True)
-				n, head, stopped = 0, b'', False
+				# first_bytes: the first 4096 bytes, kept to check the CDF magic and to recognise a rate-limit page
+				n_bytes, first_bytes, stopped = 0, b'', False
 				with _downloading_lock:
-					_downloading.add(part)
+					_downloading.add(part_path)
 				try:
-					with open(part, 'wb') as fh:
-						for block in r.iter_content(CHUNK):
+					with open(part_path, 'wb') as fh:
+						for block in response.iter_content(CHUNK):
 							if cancelled():
 								stopped = True
 								break
-							if len(head) < 4096:
-								head += block[:4096 - len(head)]
+							if len(first_bytes) < 4096:
+								first_bytes += block[:4096 - len(first_bytes)]
 							fh.write(block)
-							n += len(block)
+							n_bytes += len(block)
 					if stopped:
-						_remove_quietly(part)          # closed above; a partial file never stays
-						return 'cancelled', n
+						_remove_quietly(part_path)          # closed above; a partial file never stays
+						return 'cancelled', n_bytes
 				finally:
 					with _downloading_lock:
-						_downloading.discard(part)
-			if head.startswith(CDF_MAGIC) and n == f.size:
-				_replace(part, dest)
-				return 'ok', n
-			_remove_quietly(part)
-			text = head[:512].decode('latin-1').lower()
-			if not head.startswith(CDF_MAGIC) and ('429' in text or 'too many requests' in text):
+						_downloading.discard(part_path)
+			if first_bytes.startswith(CDF_MAGIC) and n_bytes == f.size:
+				_replace(part_path, dest)
+				return 'ok', n_bytes
+			_remove_quietly(part_path)
+			start_text = first_bytes[:512].decode('latin-1').lower()
+			if not first_bytes.startswith(CDF_MAGIC) and ('429' in start_text or 'too many requests' in start_text):
 				stop.set()
 				return 'limited', ('a rate-limit page', None)
-			why = f'{n} bytes, listed {f.size}' + ('' if head.startswith(CDF_MAGIC) else f', starts {head[:40]!r}')
+			last_error = (f'{n_bytes} bytes, listed {f.size}'
+			              + ('' if first_bytes.startswith(CDF_MAGIC) else f', starts {first_bytes[:40]!r}'))
 		except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError, OSError) as exc:
-			_remove_quietly(part)
-			why = f'{type(exc).__name__}: {str(exc)[:120]}'
-	return 'failed', why
+			_remove_quietly(part_path)
+			last_error = f'{type(exc).__name__}: {str(exc)[:120]}'
+	return 'failed', last_error
 
 
 def _archive_held(data_dir, inst, mode, probe):
@@ -260,73 +269,74 @@ def download(inst, mode, probes, t0, t1, data_dir, *, concurrent=None, cancelled
 	first, last = listing_window(t0, t1)
 	limited = failed = False
 	for probe in probes:
-		ds = dataset(inst, mode, probe)
+		dataset_id = dataset(inst, mode, probe)
 		session = session_factory()
 		try:
-			listed = list_files(session, ds, first, last)
+			listed = list_files(session, dataset_id, first, last)
 		except _Limited as exc:
-			log(f'CDAWeb refused the {ds} listing ({exc}); waiting before trying again.')
+			log(f'CDAWeb refused the {dataset_id} listing ({exc}); waiting before trying again.')
 			return RATE_LIMITED
 		except Exception as exc:  # noqa: BLE001 -- no listing, no download; the caller decides what next
-			log(f'CDAWeb listing for {ds} failed: {type(exc).__name__}: {str(exc)[:200]}')
+			log(f'CDAWeb listing for {dataset_id} failed: {type(exc).__name__}: {str(exc)[:200]}')
 			return FAILED
-		todo = []
-		held = _archive_held(data_dir, inst, mode, probe)
-		for f in select(listed, t0):
-			dest = local_path(data_dir, inst, mode, probe, f.name)
-			if held.get(f.name) == f.size:
+		to_fetch = []
+		archived_sizes = _archive_held(data_dir, inst, mode, probe)
+		for listed_file in select(listed, t0):
+			dest_path = local_path(data_dir, inst, mode, probe, listed_file.name)
+			if archived_sizes.get(listed_file.name) == listed_file.size:
 				continue                         # the preprocessed archive holds this file at its listed size
 			try:
-				if os.path.getsize(dest) == f.size:
+				if os.path.getsize(dest_path) == listed_file.size:
 					continue                     # pyspedas' rule: same name, same size -- already here
 			except OSError:
 				pass
-			others = _other_versions(dest)
-			if others:
-				log(f'  {f.name}: other version(s) of this file already on disk: {", ".join(others)}')
-			todo.append((f, dest))
-		if not todo:
+			other_versions = _other_versions(dest_path)
+			if other_versions:
+				log(f'  {listed_file.name}: other version(s) of this file already on disk: {", ".join(other_versions)}')
+			to_fetch.append((listed_file, dest_path))
+		if not to_fetch:
 			continue
-		for folder in {os.path.dirname(d) for _f, d in todo}:
+		for folder in {os.path.dirname(path) for _listed_file, path in to_fetch}:
 			_sweep_stale_parts(folder)
-		total = sum(f.size for f, _d in todo)
-		log(f'Downloading {len(todo)} {inst.upper()} file(s) for MMS{probe} from CDAWeb, {total / 1e6:.0f} MB, '
-		    f'{min(concurrent, len(todo))} at a time ...')
-		stop = threading.Event()
-		local = threading.local()
+		total_bytes = sum(f.size for f, _path in to_fetch)
+		log(f'Downloading {len(to_fetch)} {inst.upper()} file(s) for MMS{probe} from CDAWeb, '
+		    f'{total_bytes / 1e6:.0f} MB, {min(concurrent, len(to_fetch))} at a time ...')
+		stop = threading.Event()             # set by a rate limit or a cancel: no download starts after it
+		per_thread = threading.local()       # one requests session per worker thread
 
 		def work(item):
-			if not hasattr(local, 'session'):
-				local.session = session_factory()
-			return item, _one(local.session, item[0], item[1], stop, cancelled)
+			if not hasattr(per_thread, 'session'):
+				per_thread.session = session_factory()
+			return item, _one(per_thread.session, item[0], item[1], stop, cancelled)
 
-		t_start = time.monotonic()
-		got = 0
-		with ThreadPoolExecutor(max_workers=min(concurrent, len(todo))) as pool:
-			futures = [pool.submit(work, item) for item in todo]
-			for fut in as_completed(futures):
-				(f, dest), (outcome, detail) = fut.result()
+		download_started = time.monotonic()
+		n_bytes = 0
+		with ThreadPoolExecutor(max_workers=min(concurrent, len(to_fetch))) as pool:
+			futures = [pool.submit(work, item) for item in to_fetch]
+			for future in as_completed(futures):
+				(listed_file, dest_path), (outcome, detail) = future.result()
 				if outcome == 'ok':
-					got += detail
-					log(f'  {f.name} ({detail / 1e6:.1f} MB) -> {os.path.dirname(dest)}')
+					n_bytes += detail
+					log(f'  {listed_file.name} ({detail / 1e6:.1f} MB) -> {os.path.dirname(dest_path)}')
 				elif outcome == 'limited':
 					limited = True
-					log(f'  {f.name}: CDAWeb is limiting requests ({detail[0]}'
+					log(f'  {listed_file.name}: CDAWeb is limiting requests ({detail[0]}'
 					    f'{", Retry-After " + str(detail[1]) if detail[1] else ""}); no new files start.')
 				elif outcome == 'not_found':
-					log(f'  {f.name}: listed by CDAWeb but not found there (404); left out.')
+					log(f'  {listed_file.name}: listed by CDAWeb but not found there (404); left out.')
 				elif outcome == 'failed':
 					failed = True
-					log(f'  {f.name}: download failed after {FILE_TRIES} tries ({detail}).')
+					log(f'  {listed_file.name}: download failed after {FILE_TRIES} tries ({detail}).')
 				elif outcome == 'cancelled':
-					log(f'  {f.name}: stopped by the cancel after {detail / 1e6:.1f} MB; its partial file is deleted.')
+					log(f'  {listed_file.name}: stopped by the cancel after {detail / 1e6:.1f} MB; '
+					    f'its partial file is deleted.')
 				if cancelled() and not stop.is_set():
 					stop.set()
 					failed = True
 					log('Cancelled: no new files start, the ones under way stop and their partial files are deleted; '
 					    'the files already downloaded stay.')
-		el = time.monotonic() - t_start
-		log(f'CDAWeb: {got / 1e6:.0f} MB in {el:.0f} s ({got / 1e6 / max(el, 1e-6):.1f} MB/s).')
+		elapsed_s = time.monotonic() - download_started
+		log(f'CDAWeb: {n_bytes / 1e6:.0f} MB in {elapsed_s:.0f} s ({n_bytes / 1e6 / max(elapsed_s, 1e-6):.1f} MB/s).')
 	if limited:
 		return RATE_LIMITED
 	return FAILED if failed else OK

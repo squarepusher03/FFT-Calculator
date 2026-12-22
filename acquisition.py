@@ -2,12 +2,6 @@
 before any computation starts, so nothing after it validates, deletes, or meets a
 corrupt file.
 
-Graham, 2026-09-27: "In the beginning there should be a phase where you try to
-acquire all the CDFs for a range of time, then validate all of the received files,
-and if some are corrupted, they alone should be retried 4 times before deleting
-them and doing the manifest note. Every point from then on should never come in
-contact with a corrupted file because they don't even exist on the system."
-
 acquire() is that phase for one field (B, E or F) over one range:
 
   1. download   one paced call per requested probe, over the whole range -- only
@@ -19,48 +13,39 @@ acquire() is that phase for one field (B, E or F) over one range:
   4. give up    a name out of attempts stays deleted; its name is what the manifest's
                 corrupted section lists
 
-The rules, as decided (DESIGN_acquisition-phase.md §6):
+The rules:
 
   * A copy that fails validation is deleted on the spot, on every attempt, and the
-    attempt is counted -- check_cdfs already does exactly this, so it is reused
-    rather than rewritten. The count lives in cdf_validation keyed on the name, so
-    it survives the deletions. Graham: "if an attempt to download a CDF ends up with
-    a corrupted file, delete the file, regardless of how many tries have been
-    attempted; you still make the same amount of attempts however."
+    attempt is counted (check_cdfs does both). The count lives in cdf_validation
+    keyed on the name, so it survives the deletions.
   * A failed copy that cannot be deleted (something still holds it open) is not
     fetched again -- a download could not replace it either. It goes on a list, and
     the whole list is deleted as acquire()'s last step, once every other file has
-    been downloaded and validated. Graham, 2026-09-30: "if it can't delete it, make
-    a list or job pool to save for until after the acquisition and validation is
-    otherwise complete, then lastly delete them all."
-  * An SDC rate-limit reply (HTTP 429) is not an attempt. pyspedas writes the 429
-    page under the CDF's name without checking the status, so such a file is
-    recognised by its bytes (_is_rate_limit_page), deleted, and NOT counted. A 429
-    on the file listing writes nothing at all; the download subprocess reports it
-    instead (_download_and_report).
+    been downloaded and validated.
+  * An SDC rate-limit reply (HTTP 429) is not an attempt. A 429 page saved under a
+    CDF's name (pyspedas saved them so, without checking the status) is recognised
+    by its bytes (_is_rate_limit_page), deleted, and NOT counted. A 429 on the file
+    listing writes nothing at all; the downloader reports it as RATE_LIMITED.
   * SDC calls are paced (_SdcPacer): at least SDC_CALL_GAP_S between them. A 429
     sets the gap to SDC_GAP_MAX_S, the wait the SDC's own 429 page asks for
     ("Retry-After: 300"), and every call that brings a CDF halves it again, never
-    below SDC_CALL_GAP_S. Graham, 2026-10-01: "If you hit a 429, wait 300s, then
-    dip down by half every time a CDF comes through, with a minimum wait time of 30
-    seconds". The gap and when the last call ended are kept in
+    below SDC_CALL_GAP_S. The gap and when the last call ended are kept in
     {pickle_root}/sdc_pacer.json, so a new run honours a wait an earlier one was
-    asked for. (It was 20 s, +15 s per 429 up to 90 s, from 2026-09-28.)
+    asked for.
   * A given-up name that a later acquisition downloads again is validated like any
     file: an intact copy clears its record, a corrupt one is deleted at once with
     no further retries (its count is already past the limit).
-  * The CDF library validates structure on every open (~60 ms each); acquisition's
-    own checks keep that on, and once acquire() returns it is switched off for the
-    rest of the process (skip_validation_on_open). Graham: "You shouldn't have to
-    validate every single time you open a file, just in the beginning."
+  * Opening a CDF validates it (cdf_file's MD5 check); acquisition's own checks keep
+    that on, and once acquire() returns it is switched off for the rest of the
+    process (skip_validation_on_open), since every file has just been validated.
 
-Where files come from (Graham, 2026-10-06: "Switch ALL downloads to CDAWeb at 8 at a
-time"): the settings file (app_config) names the source. CDAWeb is the default:
-cdaweb.download fetches the files pyspedas would have fetched from the SDC, 8 at a time,
-paced by its own _CDAWEB_PACER (no gap between calls; 300 s after a 429, then halved per
-call that brings a CDF). 'sdc' keeps the pyspedas download below, paced by _PACER. Each
-downloader names its pacer (_pacer_for), so a test's fake downloader keeps the SDC
-pacer. Every file still goes through the same validation, whichever source sent it.
+Where files come from: the settings file (app_config) names the source. CDAWeb is the
+default: cdaweb.download fetches the files pyspedas would have fetched from the SDC,
+app_config.download_concurrent() at a time, paced by its own _CDAWEB_PACER (no gap
+between calls; 300 s after a 429, then halved per call that brings a CDF). 'sdc' is
+sdc.download, paced by _PACER. Each downloader names its pacer (_pacer_for), so a
+test's fake downloader gets the SDC pacer. Every file goes through the same
+validation, whichever source sent it.
 
 Nothing here opens a CDF except through check_cdfs. The rate-limit sniff reads a
 file's first bytes as plain bytes, never through the CDF library.
@@ -88,12 +73,11 @@ import sdc
 # instrument_spec.B_BURST); E is always dce. FGM has no mode subdirectory.
 FIELDS = {'B': ffttest.field_burst('B')[:2], 'E': ffttest.field_burst('E')[:2], 'F': ('fgm', '')}
 
-# Seconds between the end of one SDC call and the start of the next (Graham,
-# 2026-10-01): 300 after any 429, then half as long after every call that brings a
-# CDF -- 150, 75, 37.5 -- and never less than 30. The SDC's 429 page reads, verbatim,
+# Seconds between the end of one SDC call and the start of the next: 300 after any
+# 429, then half as long after every call that brings a CDF -- 150, 75, 37.5 -- and
+# never less than 30. The SDC's 429 page reads, verbatim,
 # "HTTP/1.1 429 Too Many Requests / Content-Type: text/html / Retry-After: 300", so
-# 300 is the wait it asks for. The 2026-09-28 rule (20 s, +15 s per 429, capped at
-# 90 s) retried at 35-90 s, well inside that window.
+# 300 is the wait it asks for.
 SDC_CALL_GAP_S = 30
 SDC_GAP_MAX_S = 300
 
@@ -101,12 +85,12 @@ SDC_GAP_MAX_S = 300
 # SDC call ended, so a new process does not call the SDC early.
 PACER_STATE_NAME = 'sdc_pacer.json'
 
-# A refetch asks pyspedas for [stamp, stamp + this]. pyspedas turns the range's end
-# into the SDC listing's end_date at whole-second precision after taking 0.1 s off
-# it, so a bare 1 s would ask for files up to `stamp` itself and lean on the listing
-# counting its end as inclusive. Two seconds keeps the file's own second inside the
-# listing either way; no burst file is shorter than that, so no neighbour is pulled
-# in by it.
+# A refetch asks the downloader for [stamp, stamp + this]. Both downloaders follow
+# pyspedas, which turns the range's end into the SDC listing's end_date at
+# whole-second precision after taking 0.1 s off it, so a bare 1 s would ask for files
+# up to `stamp` itself and lean on the listing counting its end as inclusive. Two
+# seconds keeps the file's own second inside the listing either way; no burst file is
+# shorter than that, so no neighbour is pulled in by it.
 _REFETCH_TAIL = timedelta(seconds=2)
 
 # The first bytes of a CDF: 0xCDF3 for version 3 files (every MMS file), 0xCDF2 for
@@ -140,8 +124,10 @@ class Acquired:
 	            had to wait for the end). Their counts stand; the next acquisition that
 	            downloads fetches them. A copy that cannot be deleted even at the end
 	            is listed here too, and left out of `files`.
-	downloads   SDC calls made; rate_limited: how many of them met a 429.
-	gap_s       the gap between SDC calls when acquire() returned."""
+	downloads   download calls made (to either source); rate_limited: how many of
+	            them met a 429.
+	gap_s       the pacer's gap between calls when acquire() returned.
+	cancelled   the acquisition was cancelled before it finished."""
 	field: str
 	probes: tuple
 	start: datetime
@@ -167,12 +153,13 @@ _wall = time.time
 
 
 class _SdcPacer:
-	"""The gap between SDC calls, process-wide, and remembered across runs.
+	"""The gap between SDC calls, process-wide, and remembered across runs. CDAWeb's
+	pacer is one too, with its own base, state file and label.
 
 	wait() and called() bracket every call and are made under ffttest._download_lock,
-	the lock every download in the program already takes, so the gap is measured
-	between consecutive calls whichever thread makes them. settle() then sets the
-	gap for the next call from how this one went.
+	the lock every download in the program takes, so the gap holds between
+	consecutive calls whichever thread makes them. settle() then sets the gap for the
+	next call from how this one went.
 
 	attach(pickle_root) gives it a memory: {pickle_root}/sdc_pacer.json, holding the
 	gap and the wall-clock time the last call ended. It picks up what an earlier run
@@ -192,33 +179,34 @@ class _SdcPacer:
 
 	def attach(self, pickle_root, log=print):
 		"""Remember the gap in {pickle_root}/sdc_pacer.json, starting from what is there."""
-		path = os.path.join(pickle_root, self.state_name)
-		if path == self.state_path:
+		state_path = os.path.join(pickle_root, self.state_name)
+		if state_path == self.state_path:
 			return
-		self.state_path = path
+		self.state_path = state_path
 		try:
-			with open(path) as fh:
+			with open(state_path) as fh:
 				saved = json.load(fh)
-			gap = min(max(float(saved['gap_s']), self.base_s), self.max_s)
-			since = max(_wall() - float(saved['last_end_wall']), 0.0)
+			saved_gap_s = min(max(float(saved['gap_s']), self.base_s), self.max_s)
+			since_saved_s = max(_wall() - float(saved['last_end_wall']), 0.0)
 		except (OSError, ValueError, KeyError, TypeError):
 			return
 		# Keep whichever last call is more recent: this process's, or the saved one.
-		if self.last_end is None or since < _now() - self.last_end:
-			self.gap_s, self.last_end = gap, _now() - since
-			if since < gap:
-				log(f'An earlier run left a {gap:g} s gap between {self.label} calls; '
-				    f'{gap - since:.0f} s of it is still to wait.')
+		if self.last_end is None or since_saved_s < _now() - self.last_end:
+			self.gap_s, self.last_end = saved_gap_s, _now() - since_saved_s
+			if since_saved_s < saved_gap_s:
+				log(f'An earlier run left a {saved_gap_s:g} s gap between {self.label} calls; '
+				    f'{saved_gap_s - since_saved_s:.0f} s of it is still to wait.')
 
 	def _save(self):
+		"""Write the gap and the wall-clock end of the last call to the state file; a failure is ignored."""
 		if self.state_path is None or self.last_end is None:
 			return
 		state = {'gap_s': self.gap_s, 'last_end_wall': _wall() - (_now() - self.last_end)}
-		tmp = self.state_path + '.tmp'
+		tmp_path = self.state_path + '.tmp'
 		try:
-			with open(tmp, 'w') as fh:
+			with open(tmp_path, 'w') as fh:
 				json.dump(state, fh)
-			os.replace(tmp, self.state_path)
+			os.replace(tmp_path, self.state_path)
 		except OSError:
 			pass
 
@@ -238,6 +226,7 @@ class _SdcPacer:
 		return True
 
 	def called(self):
+		"""Mark the end of a call: the next gap counts from now."""
 		self.last_end = _now()
 		self._save()
 
@@ -262,13 +251,13 @@ class _SdcPacer:
 
 
 _PACER = _SdcPacer()
-# CDAWeb's: no gap between calls -- 400 requests, 8 at a time, met no limit of any kind (2026-10-06) -- but a 429
-# still waits 300 s and then halves, as the SDC's does.
+# CDAWeb's: no gap between calls (CDAWeb has shown no rate limit), but a 429 still waits 300 s and then halves,
+# as the SDC's does.
 _CDAWEB_PACER = _SdcPacer(base_s=0, max_s=SDC_GAP_MAX_S, state_name='cdaweb_pacer.json', label='CDAWeb')
 
 
 # ---------------------------------------------------------------------------
-# the download subprocess
+# the downloaders (and a pyspedas download subprocess the app does not call)
 # ---------------------------------------------------------------------------
 
 # _download_and_report's exit code. Bits, so a call that met both still says 429.
@@ -297,9 +286,9 @@ class _SdcWatch(logging.Handler):
 			message = record.getMessage()
 		except Exception:
 			return
-		m = self._STATUS.search(message)
-		if m:
-			if m.group(1) == '429':
+		status_match = self._STATUS.search(message)
+		if status_match:
+			if status_match.group(1) == '429':
 				self.rate_limited = True
 			else:
 				self.refused = True
@@ -308,9 +297,9 @@ class _SdcWatch(logging.Handler):
 
 
 def _download_and_report(inst, mode, probe_list, trange, data_dir):
-	"""Subprocess target: ffttest._do_download, with the outcome in the exit code.
+	"""Subprocess target: ffttest._do_download (pyspedas), with the outcome in the exit code.
 
-	The download itself is _do_download unchanged. Around it:
+	The app does not call this: SDC downloads go through sdc.py (_sdc_download). Around _do_download:
 
 	  * pyspedas is imported first, because its import configures the root logger
 	    (basicConfig, then a level), and the watcher has to go on after that;
@@ -334,21 +323,22 @@ def _download_and_report(inst, mode, probe_list, trange, data_dir):
 		mms_cfg['download_only'] = True
 	except Exception:
 		pass
-	root = logging.getLogger()
-	if root.level > logging.WARNING:
-		for handler in root.handlers:
-			handler.setLevel(max(handler.level, root.level))   # keep what they printed as it was
-		root.setLevel(logging.WARNING)
-	watch = _SdcWatch()
-	root.addHandler(watch)
+	root_logger = logging.getLogger()
+	if root_logger.level > logging.WARNING:
+		for handler in root_logger.handlers:
+			handler.setLevel(max(handler.level, root_logger.level))   # keep what they printed as it was
+		root_logger.setLevel(logging.WARNING)
+	watcher = _SdcWatch()
+	root_logger.addHandler(watcher)
 	try:
 		ffttest._do_download(inst, mode, probe_list, trange, data_dir)
 	finally:
-		root.removeHandler(watch)
-	sys.exit((_EXIT_RATE_LIMITED if watch.rate_limited else 0) | (_EXIT_REFUSED if watch.refused else 0))
+		root_logger.removeHandler(watcher)
+	sys.exit((_EXIT_RATE_LIMITED if watcher.rate_limited else 0) | (_EXIT_REFUSED if watcher.refused else 0))
 
 
 def _status_from_exitcode(code):
+	"""OK, RATE_LIMITED or FAILED for a _download_and_report exit code."""
 	if code == 0:
 		return OK
 	if code in (_EXIT_RATE_LIMITED, _EXIT_RATE_LIMITED | _EXIT_REFUSED):
@@ -358,19 +348,16 @@ def _status_from_exitcode(code):
 
 def _sdc_download(inst, mode, probes, start, end, data_dir, cancelled=None, log=print):
 	"""One SDC download of [start, end] for `probes`, through sdc.py: the files pyspedas would have fetched, by the
-	same two requests, one at a time, no new file started after ffttest.DOWNLOAD_TIMEOUT_S (pyspedas' process was
-	stopped then). Returns OK, RATE_LIMITED or FAILED. Paced by _PACER (it names no pacer).
-
-	pyspedas is not used since 2026-12-16 (Graham: "look for another way to access SDC without using pyspedas"):
-	importing it brought 25 packages the app never uses, and it wrote 429 pages as CDFs. _download_and_report, which
-	ran pyspedas in a process of its own, is kept but no longer called from here.
+	same two requests, one at a time, no new file started after ffttest.DOWNLOAD_TIMEOUT_S. Returns OK, RATE_LIMITED
+	or FAILED. Paced by _PACER (it names no pacer).
 
 	The caller holds ffttest._download_lock (see _fetch), which is why this does not
 	take it: the pacing wait and the call are one critical section."""
-	return sdc.download(inst, mode, [str(p) for p in probes], start, end, data_dir, cancelled=cancelled, log=log,
-	                    time_limit=ffttest.DOWNLOAD_TIMEOUT_S)
+	return sdc.download(inst, mode, [str(probe) for probe in probes], start, end, data_dir, cancelled=cancelled,
+	                    log=log, time_limit=ffttest.DOWNLOAD_TIMEOUT_S)
 
 
+# wants_context: _fetch passes the downloader cancelled= and log= (a test's fake downloader takes neither).
 _sdc_download.wants_context = True
 
 
@@ -404,8 +391,8 @@ def _pacer_for(downloader):
 
 def _stamp(path):
 	"""The filename timestamp, parsed as _scan_cdf_files parses it, or None."""
-	m = re.search(r'_(\d{14})_', path)
-	return datetime.strptime(m.group(1), '%Y%m%d%H%M%S') if m else None
+	stamp_match = re.search(r'_(\d{14})_', path)
+	return datetime.strptime(stamp_match.group(1), '%Y%m%d%H%M%S') if stamp_match else None
 
 
 def _candidates(data_dir, inst, mode, probe, start, end):
@@ -424,40 +411,42 @@ def _candidates(data_dir, inst, mode, probe, start, end):
 	Every version, because discovery keeps the later one of a stamp and falls back to
 	the earlier when the later is gone."""
 	files = ffttest._scan_cdf_files(data_dir, inst, mode, probe)
-	stamps = sorted({ftime for ftime, _path in files})
+	stamps = sorted({file_time for file_time, _path in files})
 	if not stamps:
 		return []
-	keyed = [(s, None) for s in stamps]
-	first = ffttest._anchor_index(keyed, start)
-	if first is None:
-		first = ffttest._fall_forward(keyed, start)
-	if first is None or stamps[first] > end:
+	keyed = [(stamp, None) for stamp in stamps]         # the (stamp, path) pairs the discovery helpers take
+	first_i = ffttest._anchor_index(keyed, start)
+	if first_i is None:
+		first_i = ffttest._fall_forward(keyed, start)
+	if first_i is None or stamps[first_i] > end:
 		return []                              # nothing stamped in the range
-	last = ffttest._anchor_index(keyed, end)
-	wanted = set(stamps[max(first - 1, 0):min(last + 1, len(stamps) - 1) + 1])
-	return [path for ftime, path in files if ftime in wanted]
+	last_i = ffttest._anchor_index(keyed, end)
+	# from the anchor's predecessor through the last file's successor
+	wanted_stamps = set(stamps[max(first_i - 1, 0):min(last_i + 1, len(stamps) - 1) + 1])
+	return [path for file_time, path in files if file_time in wanted_stamps]
 
 
 def _snapshot(data_dir, inst, mode, probes, t0, t1):
 	"""probe -> {path: (mtime_ns, size)} for the files a download of [t0, t1] can
 	write: pyspedas lists from the start of t0's day (ten minutes earlier near
 	midnight) and hands back one file before t0, so a day either side covers it."""
-	lo, hi = t0 - timedelta(days=1), t1 + timedelta(days=1)
-	out = {}
+	window_start, window_end = t0 - timedelta(days=1), t1 + timedelta(days=1)
+	versions = {}
 	for probe in probes:
-		seen = {}
-		for ftime, path in ffttest._scan_cdf_files(data_dir, inst, mode, probe):
-			if lo <= ftime <= hi:
+		probe_versions = {}
+		for file_time, path in ffttest._scan_cdf_files(data_dir, inst, mode, probe):
+			if window_start <= file_time <= window_end:
 				try:
-					st = os.stat(path)
+					stat = os.stat(path)
 				except OSError:
 					continue
-				seen[path] = (st.st_mtime_ns, st.st_size)
-		out[probe] = seen
-	return out
+				probe_versions[path] = (stat.st_mtime_ns, stat.st_size)
+		versions[probe] = probe_versions
+	return versions
 
 
 def _merge(into, arrived):
+	"""Add the paths of `arrived` (probe -> paths) to `into` (probe -> set of paths)."""
 	for probe, paths in arrived.items():
 		into.setdefault(probe, set()).update(paths)
 
@@ -467,6 +456,7 @@ def _merge(into, arrived):
 # ---------------------------------------------------------------------------
 
 def _head(path, n=4096):
+	"""The file's first n bytes, or None if it cannot be read."""
 	try:
 		with open(path, 'rb') as fh:
 			return fh.read(n)
@@ -485,8 +475,8 @@ def _is_rate_limit_page(head):
 	if head is None or head.startswith(_CDF_MAGIC):
 		return False
 	sample = head[:512]
-	printable = sum(32 <= b < 127 or b in (9, 10, 13) for b in sample)
-	if not sample or printable < 0.95 * len(sample):
+	n_printable = sum(32 <= b < 127 or b in (9, 10, 13) for b in sample)     # ASCII text, tab, LF, CR
+	if not sample or n_printable < 0.95 * len(sample):
 		return False
 	text = head.decode('latin-1').lower()
 	return '429' in text or 'too many requests' in text
@@ -521,10 +511,10 @@ def _validate(path, field, probe, pickle_root, passed, log):
 	if ffttest._archived_only(path, field):
 		return PASS
 	try:
-		st = os.stat(path)
+		stat = os.stat(path)
 	except OSError:
 		return MISSING
-	version = (path, st.st_mtime_ns, st.st_size)
+	version = (path, stat.st_mtime_ns, stat.st_size)
 	if version in passed:
 		return PASS
 	if cdf_validation.passed(path, field, pickle_root=pickle_root):
@@ -536,11 +526,11 @@ def _validate(path, field, probe, pickle_root, passed, log):
 			return LOCKED
 		return PAGE
 	if head is not None and not head.startswith(_CDF_MAGIC):
-		# Not a CDF at all -- keep what the SDC actually sent, for the record.
+		# Not a CDF at all -- log what the server actually sent.
 		log(f'  {os.path.basename(path)} is not a CDF; it starts {head[:80]!r}')
 	with cdf_validation.validation(True):
-		ok = ffttest.check_cdfs([(path, field, probe)], pickle_root=pickle_root)[0]
-	if ok is None:
+		checked_path = ffttest.check_cdfs([(path, field, probe)], pickle_root=pickle_root)[0]     # None: bad
+	if checked_path is None:
 		# check_cdfs has counted it and deleted it -- unless the delete failed, which
 		# it only logs (_delete_bad_cdf), leaving the file where it was.
 		return LOCKED if os.path.exists(path) else FAIL
@@ -553,8 +543,9 @@ def _superseded(path, passed):
 	later version of a stamp, so this one would never be read, and refetching it
 	only spends SDC calls."""
 	folder, name, stamp = os.path.dirname(path), os.path.basename(path), _stamp(path)
-	return any(os.path.dirname(p) == folder and _stamp(p) == stamp and os.path.basename(p) > name
-	           for p, _mtime, _size in passed)
+	return any(os.path.dirname(passed_path) == folder and _stamp(passed_path) == stamp
+	           and os.path.basename(passed_path) > name
+	           for passed_path, _mtime, _size in passed)
 
 
 # ---------------------------------------------------------------------------
@@ -562,7 +553,7 @@ def _superseded(path, passed):
 # ---------------------------------------------------------------------------
 
 def _label(probes):
-	return ', '.join(f'MMS{p}' for p in probes)
+	return ', '.join(f'MMS{probe}' for probe in probes)
 
 
 def _fetch(downloader, inst, mode, probes, t0, t1, data_dir, result, cancelled, log):
@@ -591,23 +582,25 @@ def _fetch(downloader, inst, mode, probes, t0, t1, data_dir, result, cancelled, 
 				pacer.called()
 		result.downloads += 1
 		after = _snapshot(data_dir, inst, mode, probes, t0, t1)
-		new = {p: {path for path, version in after[p].items() if before[p].get(path) != version} for p in probes}
-		_merge(arrived, new)
-		heads = [_head(path) for paths in new.values() for path in paths]
-		limited = status == RATE_LIMITED or any(_is_rate_limit_page(h) for h in heads)
+		changed = {probe: {path for path, version in after[probe].items() if before[probe].get(path) != version}
+		           for probe in probes}
+		_merge(arrived, changed)
+		heads = [_head(path) for paths in changed.values() for path in paths]
+		limited = status == RATE_LIMITED or any(_is_rate_limit_page(head) for head in heads)
 		if limited:
 			result.rate_limited += 1
-		pacer.settle(limited, any(h is not None and h.startswith(_CDF_MAGIC) for h in heads), log)
+		pacer.settle(limited, any(head is not None and head.startswith(_CDF_MAGIC) for head in heads), log)
 		if status != RATE_LIMITED:
 			return status, arrived
 
 
 def _refetch(downloader, inst, mode, waiting, lo, hi, data_dir, result, cancelled, log):
-	"""Download the failed files again, alone, one probe per call. A probe's files
-	stamped inside the range the first download covered share one call over their
-	span -- everything else in that span is already on disk at the listed size, so
-	pyspedas skips it. A file outside it (a seam neighbour, or a stray the download
-	delivered) gets a call of its own, so no range around it is swept in."""
+	"""Download the failed files again (`waiting`: path -> probe), alone, one probe per
+	call. A probe's files stamped inside [lo, hi], the range the first download
+	covered, share one call over their span -- everything else in that span is already
+	on disk at the listed size, so the downloader skips it. A file outside it (a seam
+	neighbour, or a stray the download delivered) gets a call of its own, so no range
+	around it is swept in. Returns (status, arrived) as _fetch does."""
 	inside, outside = {}, set()
 	for path, probe in waiting.items():
 		stamp = _stamp(path)
@@ -621,14 +614,15 @@ def _refetch(downloader, inst, mode, waiting, lo, hi, data_dir, result, cancelle
 	calls.extend(((probe,), stamp, stamp + _REFETCH_TAIL) for probe, stamp in sorted(outside))
 	arrived = {}
 	for probes, t0, t1 in calls:
-		status, got = _fetch(downloader, inst, mode, probes, t0, t1, data_dir, result, cancelled, log)
-		_merge(arrived, got)
+		status, call_arrived = _fetch(downloader, inst, mode, probes, t0, t1, data_dir, result, cancelled, log)
+		_merge(arrived, call_arrived)
 		if status != OK:
 			return status, arrived
 	return OK, arrived
 
 
 def _stop_downloading(status, result, log):
+	"""Log why downloading stops for the rest of the run (cancelled or failed); a cancel is recorded in result."""
 	if status == CANCELLED:
 		result.cancelled = True
 		log('Acquisition cancelled; no further downloads.')
@@ -642,6 +636,7 @@ def _stop_downloading(status, result, log):
 # ---------------------------------------------------------------------------
 
 def _field_letter(field):
+	"""'B', 'E' or 'F' for a field name ('FGM', and signal keys like 'Bz', included); ValueError otherwise."""
 	letter = 'F' if field.upper() in ('F', 'FGM') else field[:1].upper()
 	if letter not in FIELDS:
 		raise ValueError(f'unknown field {field!r}; expected B, E or F')
@@ -655,7 +650,7 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 
 	field       'B', 'E' or 'F' ('FGM' and signal keys like 'Bz' are accepted).
 	probes      the probes the user selected. Only these are ever requested, and
-	            each in its own SDC call (see below).
+	            each in its own download call (see below).
 	download    False validates what is on disk and fetches nothing: a corrupt file
 	            is still deleted and counted, and listed in `unresolved`.
 	downloader  (inst, mode, probes, t0, t1, data_dir) -> OK / RATE_LIMITED / FAILED;
@@ -668,7 +663,7 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 	retried forever."""
 	letter = _field_letter(field)
 	inst, mode = FIELDS[letter]
-	probes = tuple(sorted({int(p) for p in probes}))
+	probes = tuple(sorted({int(probe) for probe in probes}))
 	downloader = downloader or _default_downloader()
 	pacer = _pacer_for(downloader)
 	cancelled = cancelled or (lambda: False)
@@ -676,20 +671,19 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 		raise ValueError('acquire needs pickle_root: the attempt counts live in its validation database')
 	pacer.attach(pickle_root, log)           # the gap an earlier run was asked to keep
 	result = Acquired(letter, probes, start, end)
-	lo = start - ffttest.GAP_FILL_LOOKBACK      # the look-back discovery's anchor repair used
+	lookback_start = start - ffttest.GAP_FILL_LOOKBACK      # the look-back discovery's anchor repair uses
 
-	received = {p: set() for p in probes}
+	received = {probe: set() for probe in probes}       # probe -> paths a download wrote, not yet judged
 	can_fetch = download
 	if download:
-		# One call per probe, never a batch (Graham, 2026-09-28: "acquire should not
-		# call using all the probes at once; only request the probes the user has
-		# selected"). A batched pyspedas call fires every probe's file listing back
-		# to back with nothing between them -- the burst that drew the 429 of
-		# 2026-09-13 -- and a 429 on any one of them repeats the whole call. Apart,
-		# the pacing gap sits between every listing, and a refusal repeats only the
-		# probe that was refused.
+		# One call per probe, never a batch, and only the probes the user selected. A
+		# batched call fires every probe's file listing back to back with nothing
+		# between them, a burst that draws a 429, and a 429 on any one of them repeats
+		# the whole call. Apart, the pacing gap sits between every listing, and a
+		# refusal repeats only the probe that was refused.
 		for probe in probes:
-			status, arrived = _fetch(downloader, inst, mode, (probe,), lo, end, data_dir, result, cancelled, log)
+			status, arrived = _fetch(downloader, inst, mode, (probe,), lookback_start, end, data_dir, result,
+			                         cancelled, log)
 			_merge(received, arrived)
 			if status != OK:
 				_stop_downloading(status, result, log)
@@ -702,11 +696,11 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 	undeleted = {}          # path -> probe: failed, and its delete failed too; deleted last
 	while True:
 		for probe in probes:
-			new = received.get(probe, set())
+			new_paths = received.get(probe, set())
 			received[probe] = set()
-			for path in sorted(set(_candidates(data_dir, inst, mode, probe, start, end)) | new):
+			for path in sorted(set(_candidates(data_dir, inst, mode, probe, start, end)) | new_paths):
 				if path in undeleted:
-					if path not in new:
+					if path not in new_paths:
 						continue    # already judged; only its deletion is left, at the end
 					del undeleted[path]  # a download replaced it after all: judge the new copy
 				verdict = _validate(path, letter, probe, pickle_root, passed, log)
@@ -745,25 +739,26 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 			break
 		if not can_fetch or cancelled():
 			result.cancelled = result.cancelled or cancelled()
-			result.unresolved.update(os.path.basename(p) for p in waiting)
+			result.unresolved.update(os.path.basename(path) for path in waiting)
 			break
 
-		status, arrived = _refetch(downloader, inst, mode, waiting, lo, end, data_dir, result, cancelled, log)
+		status, arrived = _refetch(downloader, inst, mode, waiting, lookback_start, end, data_dir, result, cancelled,
+		                           log)
 		_merge(received, arrived)
 		if status != OK:
 			_stop_downloading(status, result, log)
 			can_fetch = False
 			continue        # still validate whatever that download delivered
-		got = {path for paths in arrived.values() for path in paths}
+		refetched = {path for paths in arrived.values() for path in paths}
 		for path in list(waiting):
 			if not os.path.exists(path):
 				# The download went through and this file did not come with it: that
 				# download of it failed too, and counts.
-				n = cdf_validation.record_failure(path, letter, pickle_root=pickle_root)
+				n_attempts = cdf_validation.record_failure(path, letter, pickle_root=pickle_root)
 				counted.add(path)
 				log(f'  {os.path.basename(path)} did not come back on the refetch '
-				    f'(attempt {n}/{cdf_validation.GIVE_UP_AFTER})')
-			elif path not in got:
+				    f'(attempt {n_attempts}/{cdf_validation.GIVE_UP_AFTER})')
+			elif path not in refetched:
 				# Still here and unchanged: the delete must have failed (a locked file),
 				# so no download can replace it. Retrying would only spin; it waits for
 				# the final deletion instead.
@@ -771,19 +766,17 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 				undeleted[path] = waiting.pop(path)
 				counted.discard(path)
 
-	# Last of all, the copies whose delete failed when they were judged (Graham,
-	# 2026-09-30: "make a list or job pool to save for until after the acquisition and
-	# validation is otherwise complete, then lastly delete them all. Nothing should be
-	# accessing those files at this point"). They are sorted as the loop sorts a
-	# waiting file: a superseded copy is only deleted, a name out of attempts is given
-	# up, and anything else is unresolved -- the next acquisition fetches it.
-	locked = set()
+	# Last of all, the copies whose delete failed when they were judged: nothing else
+	# should be using them by now. They are sorted as the loop sorts a waiting file: a
+	# superseded copy is only deleted, a name out of attempts is given up, and anything
+	# else is unresolved -- the next acquisition fetches it.
+	still_locked = set()
 	for path in sorted(undeleted):
 		name = os.path.basename(path)
 		if not _remove(path, 'failed validation; its delete was left until acquisition finished', log):
 			log(f'  {name} still cannot be deleted; it is corrupt, so it is left out of the '
 			    f'validated files. Close whatever holds it and acquire again.')
-			locked.add(path)
+			still_locked.add(path)
 		if _superseded(path, passed):
 			continue
 		if cdf_validation.give_up(path, letter, pickle_root=pickle_root):
@@ -792,66 +785,76 @@ def acquire(field, probes, start, end, *, data_dir, pickle_root, download=True,
 			result.unresolved.add(name)
 
 	# The preprocessed archive, when it is on (preproc_archive): every validated B or E CDF is archived (and,
-	# unless the settings keep them, deleted), then the request's archived rows are checked from the drive
-	# before anything uses them, and any found corrupt are fetched and archived again.
+	# unless the settings keep them, deleted); with archive.verify_each_request on, the request's archived rows
+	# are then checked from the drive before anything uses them, and any found corrupt are fetched and archived
+	# again.
 	if letter in ('B', 'E') and preproc_archive.enabled() and not cancelled():
 		with preproc_archive.request():
-			_archive_and_verify(letter, inst, mode, probes, start, end, lo, data_dir, pickle_root, downloader,
-			                    can_fetch, result, locked, cancelled, log)
+			_archive_and_verify(letter, inst, mode, probes, start, end, lookback_start, data_dir, pickle_root,
+			                    downloader, can_fetch, result, still_locked, cancelled, log)
 
-	result.files = {p: [f for f in _candidates(data_dir, inst, mode, p, start, end) if f not in locked]
-	                for p in probes}
+	result.files = {probe: [path for path in _candidates(data_dir, inst, mode, probe, start, end)
+	                        if path not in still_locked]
+	                for probe in probes}
 	result.gap_s = pacer.gap_s
 	skip_validation_on_open()
-	n_files = sum(len(v) for v in result.files.values())
+	n_files = sum(len(paths) for paths in result.files.values())
 	log(f'Acquired {letter} for {_label(probes)}: {n_files} file(s) validated, '
 	    f'{len(result.given_up)} given up, {len(result.unresolved)} unresolved, '
 	    f'{result.downloads} SDC call(s), gap {result.gap_s} s.')
 	return result
 
 
-def _archive_and_verify(letter, inst, mode, probes, start, end, lo, data_dir, pickle_root, downloader, can_fetch,
-                        result, locked, cancelled, log):
+def _archive_and_verify(letter, inst, mode, probes, start, end, lookback_start, data_dir, pickle_root, downloader,
+                        can_fetch, result, locked, cancelled, log):
 	"""Acquisition's last step while the archive is on, after every CDF is validated:
 
 	  1. archive   every validated CDF of the request not yet in the archive is preprocessed whole, stored,
 	               verified against the drive, and deleted when the settings say so (preproc_archive.archive_cdfs)
-	  2. verify    every archived row the request will use is checked from the drive before anything uses it
-	               (preproc_archive.verify_request; archive.verify_each_request -- Graham, 2026-11-03: "An impartial
-	               verification of used data is unacceptable"; default off since, Graham 2026-11-03: "Turn per
-	               request verify off")
+	  2. verify    only with the setting archive.verify_each_request on (default off): every archived row the
+	               request will use is checked from the drive before anything uses it (preproc_archive.verify_request)
 	  3. refetch   a row found corrupt has been deleted; its file is downloaded again, validated and archived
 	               (1-2 once more). A file that still cannot be had is unresolved, so the request knows it is
 	               missing.
 
-	Called inside preproc_archive.request(), so the background scan waits."""
-	waiting = {}
-	for round_ in range(2):
-		paths = {p: [f for f in _candidates(data_dir, inst, mode, p, start, end) if f not in locked] for p in probes}
-		every = [f for fs in paths.values() for f in fs]
-		preproc_archive.archive_cdfs([f for f in every if os.path.exists(f)], letter, log=log, cancelled=cancelled)
+	locked: corrupt copies that could not be deleted, left out. Called inside preproc_archive.request(), so the
+	background scan waits."""
+	waiting = {}            # path -> probe: an archived row found corrupt, its file to fetch again
+	for round_i in range(2):
+		paths_by_probe = {probe: [path for path in _candidates(data_dir, inst, mode, probe, start, end)
+		                          if path not in locked]
+		                  for probe in probes}
+		all_paths = [path for probe_paths in paths_by_probe.values() for path in probe_paths]
+		preproc_archive.archive_cdfs([path for path in all_paths if os.path.exists(path)], letter, log=log,
+		                             cancelled=cancelled)
 		if cancelled():
 			return
-		gone = [os.path.basename(f) for f in waiting if not os.path.exists(f) and ffttest._archived_row(f, letter) is None]
-		if gone:
-			log(f'  {len(gone)} corrupt archived file(s) could not be fetched again: {", ".join(sorted(gone))}')
-			result.unresolved.update(gone)
+		# Second round: the refetched files that neither came back nor are archived again.
+		lost_names = [os.path.basename(path) for path in waiting
+		              if not os.path.exists(path) and ffttest._archived_row(path, letter) is None]
+		if lost_names:
+			log(f'  {len(lost_names)} corrupt archived file(s) could not be fetched again: '
+			    f'{", ".join(sorted(lost_names))}')
+			result.unresolved.update(lost_names)
 		if not preproc_archive.verify_each_request():
 			return
-		out = preproc_archive.verify_request(every, log=log, cancelled=cancelled)
-		bad = set(out['deleted_names'])
-		if not bad or cancelled():
+		verify_report = preproc_archive.verify_request(all_paths, log=log, cancelled=cancelled)
+		corrupt_names = set(verify_report['deleted_names'])
+		if not corrupt_names or cancelled():
 			return
-		by_name = {os.path.basename(f): (f, p) for p, fs in paths.items() for f in fs}
-		waiting = {by_name[n][0]: by_name[n][1] for n in bad if n in by_name and not os.path.exists(by_name[n][0])}
-		if round_ or not can_fetch or not waiting:
-			missing = sorted(os.path.basename(f) for f in waiting)
+		by_name = {os.path.basename(path): (path, probe) for probe, probe_paths in paths_by_probe.items()
+		           for path in probe_paths}
+		waiting = {by_name[name][0]: by_name[name][1] for name in corrupt_names
+		           if name in by_name and not os.path.exists(by_name[name][0])}
+		if round_i or not can_fetch or not waiting:
+			missing = sorted(os.path.basename(path) for path in waiting)
 			if missing:
 				log(f'  {len(missing)} corrupt archived file(s) are not fetched again this run: {", ".join(missing)}')
 				result.unresolved.update(missing)
 			return
 		log(f'Fetching {len(waiting)} corrupt archived file(s) again ...')
-		status, _arrived = _refetch(downloader, inst, mode, waiting, lo, end, data_dir, result, cancelled, log)
+		status, _arrived = _refetch(downloader, inst, mode, waiting, lookback_start, end, data_dir, result, cancelled,
+		                            log)
 		passed = set()
 		for path, probe in waiting.items():
 			_validate(path, letter, probe, pickle_root, passed, log)
@@ -865,8 +868,7 @@ def skip_validation_on_open():
 	None when the reader cannot be reached.
 
 	Only after acquisition: every file the compute phase opens has just been
-	validated, so the checksum pass per open (the C library's ~60 ms structural walk
-	until 2026-12-14; cdf_file's MD5 now) buys nothing (Graham, 2026-09-27, Q5).
+	validated, so cdf_file's MD5 check on every open buys nothing.
 	acquire()'s own checks hold the mode on through cdf_validation.validation(True),
 	which takes the same lock as this and restores 'off' afterwards, so a download
 	thread acquiring the next request while this one computes still validates what

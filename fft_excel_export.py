@@ -1,21 +1,21 @@
 """
-Optional Excel + README export for spike_biggest_burst_fft.py.
+Excel, CSV and bin-README writers for binned FFT power.
 
-This module is completely optional: spike_biggest_burst_fft only imports it when
-its EXPORT_EXCEL flag is True, so the plotting path never depends on it (and never
-needs openpyxl installed). It consumes the exact (t_bins, mean, p_cnt) grids that
-probe_matrix() produces for the plot, so the spreadsheet and the spectrogram are
-guaranteed to show the same binned power — there is no second DSP path here.
+spike_biggest_burst_fft imports this only when its EXPORT_EXCEL flag is True, so
+its plotting path does not need openpyxl. The app's event export builds its CSVs
+with _probe_dataframe, and short_interval uses the per-day CSV helpers and
+write_bins_readme. The writers take the same binned grid the plot draws, so a
+spreadsheet and its spectrogram show the same power.
 
-Layout produced:
+Files written by the spike_biggest_burst_fft path:
   fft_<field>_<window>.xlsx          one workbook, one sheet per probe (MMS1..MMS4)
                                      columns = window timestamps (absolute UTC),
                                      rows    = log-bin (channel) index,
                                      cells   = mean power; blank where no FFT data
-  fft_<field>_<window>_bins_README.md   bin-index -> frequency-range map, regenerated
-                                         each run because binning depends on NUM_BINS.
+  fft_<field>_<window>_bins_README.md   bin-index -> frequency-range map, written
+                                         each run because the bins depend on NUM_BINS.
 
-Requires: openpyxl (pandas' Excel engine). pip install openpyxl
+Requires openpyxl (pandas' Excel engine) for the Excel writer only.
 """
 
 import os
@@ -26,65 +26,67 @@ import numpy as np
 import pandas as pd
 from pandas.io.formats.excel import ExcelFormatter
 
-# pandas' to_excel bolds and box-borders the header row + index column by default
-# (visible on pandas < 3.0, e.g. the Windows 2.3.3 env). We only want fitted column
-# widths, not styling, so write headers as plain text. Harmless where the default
-# was already removed (pandas 3.0).
+# pandas < 3.0 bolds and boxes the header row and index column in to_excel. Only
+# the fitted column widths are wanted, so headers are written as plain text.
+# pandas 3.0 has no default header style, so there this changes nothing.
 ExcelFormatter.header_style = None
 
 
 def _fmt_ts(dt, with_date=False):
-    """Absolute UTC timestamp, light precision (HH:MM:SS.d, deciseconds).
-    with_date=True prefixes the calendar date so multi-day windows are
-    unambiguous; both the Excel and CSV exporters set it."""
+    """Absolute UTC timestamp to tenths of a second (HH:MM:SS.d).
+    with_date=True puts the calendar date in front, so multi-day windows are
+    unambiguous; both the Excel and CSV writers set it."""
     stem = f'{dt:%Y-%m-%d %H:%M:%S}' if with_date else f'{dt:%H:%M:%S}'
     return f'{stem}.{dt.microsecond // 100000}'
 
 
 def _probe_dataframe(t_bins, mean, p_cnt, st, n_chan, with_date=False,
                      layout='wide', drop_empty=True):
-    """Build the power frame shared by the Excel and CSV exporters, so both stay
-    identical.
+    """The power table every CSV and Excel writer here shares, so all of them
+    have the same shape.
+
+    t_bins holds the time-cell edges in seconds since st; mean and p_cnt are
+    (n_time, n_chan) grids of mean power and FFT-point count per cell.
 
     layout='wide' (default): rows = bin_index 0..n_chan-1, columns = window
-        timestamps + trailing max_power / min_power. Matches the original sheet.
+        timestamps, then max_power / min_power columns.
     layout='tall': rows = window timestamps (a time_utc column), columns = bin_0..
-        bin_{n_chan-1}, with two trailing max_power / min_power summary rows. This is
-        pandas' fast direction — wide chokes when a long window has millions of
-        time COLUMNS (to_csv ~7 min/week), tall writes the same data in ~1/3 the time.
+        bin_{n_chan-1}, then two summary rows, max_power and min_power. pandas
+        writes this direction much faster: a long window in 'wide' has millions
+        of time columns.
 
-    drop_empty=True: omit time slots where no channel recorded a point (p_cnt all 0).
-        For burst data most of a multi-day window is empty, so this is the dominant
-        speed/size win (a week's CSV: ~25x faster, far smaller) in EITHER layout. The
-        time axis then carries only real samples — gaps show as missing timestamps.
+    drop_empty=True: leave out time cells where no channel has a point (p_cnt all
+        0). Burst data leaves most of a multi-day window empty, so this is the
+        main saving in size and write time, in either layout. A gap then shows as
+        missing timestamps.
 
     cells = mean power; blank (NaN) where no FFT points landed (p_cnt == 0).
     """
     n_time = mean.shape[0]
-    left   = t_bins[:n_time]             # t_bins holds n_time+1 edges; use left edges
+    left_edges_s = t_bins[:n_time]       # t_bins holds n_time+1 edges; use left edges
     keep = (p_cnt > 0).any(axis=1) if drop_empty else np.ones(n_time, dtype=bool)
-    cnt  = p_cnt[keep]
-    data = mean[keep].astype(float)      # (n_kept, n_chan): row=time, col=bin
-    data[cnt == 0] = np.nan              # blank cells with no measurement
-    times = [_fmt_ts(st + timedelta(seconds=float(t)), with_date) for t in left[keep]]
+    counts = p_cnt[keep]
+    power = mean[keep].astype(float)     # (n_kept, n_chan): row=time, col=bin
+    power[counts == 0] = np.nan          # blank cells with no measurement
+    time_labels = [_fmt_ts(st + timedelta(seconds=float(t)), with_date) for t in left_edges_s[keep]]
 
-    # Per-bin extremes over the kept window, ignoring blank cells. An all-empty bin is
-    # all-NaN -> blank (nanmax/nanmin warn and return NaN on an all-NaN slice).
+    # Per-bin extremes over the kept rows, ignoring blank cells. nanmax/nanmin warn
+    # and return NaN on an all-NaN bin, which is the blank wanted here.
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', RuntimeWarning)
-        bin_max = np.nanmax(data, axis=0) if data.shape[0] else np.full(n_chan, np.nan)
-        bin_min = np.nanmin(data, axis=0) if data.shape[0] else np.full(n_chan, np.nan)
+        bin_max = np.nanmax(power, axis=0) if power.shape[0] else np.full(n_chan, np.nan)
+        bin_min = np.nanmin(power, axis=0) if power.shape[0] else np.full(n_chan, np.nan)
 
     if layout == 'tall':
-        df = pd.DataFrame(data, columns=[f'bin_{i}' for i in range(n_chan)])
-        df.insert(0, 'time_utc', times)
-        # per-bin extremes as two labeled trailing rows (parallels wide's trailing cols)
+        df = pd.DataFrame(power, columns=[f'bin_{i}' for i in range(n_chan)])
+        df.insert(0, 'time_utc', time_labels)
+        # per-bin extremes as two labelled rows at the end (wide has them as columns)
         summary = pd.DataFrame([['max_power', *bin_max], ['min_power', *bin_min]],
                                columns=df.columns)
         return pd.concat([df, summary], ignore_index=True)
 
     # wide: transpose to (bin_index x timestamp), append per-bin extreme columns
-    df = pd.DataFrame(data.T, index=np.arange(n_chan), columns=times)
+    df = pd.DataFrame(power.T, index=np.arange(n_chan), columns=time_labels)
     df.index.name = 'bin_index'
     df['max_power'] = bin_max
     df['min_power'] = bin_min
@@ -92,13 +94,13 @@ def _probe_dataframe(t_bins, mean, p_cnt, st, n_chan, with_date=False,
 
 
 def _bin_index_ranges(bins, n_chan):
-    """Map each grid bin index -> (lo_hz, hi_hz, human label), mirroring channelize().
+    """Map each grid bin index -> (lo_hz, hi_hz, label), by the same rule as channelize().
 
-    channelize() files a frequency f as:
+    channelize() puts a frequency f in:
       index 0                  when f == bins[0]            (the lowest edge)
       index i (1..len(bins)-1) when bins[i-1] < f <= bins[i]
-    n_chan == len(bins): every channel maps to a real frequency range, so the
-    fallback loop below is a no-op unless a caller passes a padded n_chan.
+    Normally n_chan == len(bins), so the second loop adds nothing; it labels the
+    extra indices when a caller passes a larger n_chan.
     """
     ranges = {0: (bins[0], bins[0], f'= {bins[0]} Hz')}
     for i in range(1, len(bins)):
@@ -109,15 +111,15 @@ def _bin_index_ranges(bins, n_chan):
 
 
 def _fit_column_widths(ws):
-    """Set each column to the minimum width that holds its widest displayed cell.
+    """Set each column to the width of its widest displayed cell.
 
-    openpyxl has no real autofit, so width is the longest rendered string in the
-    column. Scientific-formatted cells render as e.g. '1.85E-02' (the displayed
-    form), not the long underlying float, so columns hug the timestamp headers.
+    openpyxl has no autofit, so the width is the longest shown string in the
+    column. A cell in scientific format counts as shown (e.g. '1.85E-02'), not
+    as the full float underneath.
     """
-    for col in ws.columns:
+    for column in ws.columns:
         widest = 0
-        for cell in col:
+        for cell in column:
             if cell.value is None:
                 continue
             if isinstance(cell.value, (int, float)) and cell.number_format == '0.00E+00':
@@ -125,17 +127,17 @@ def _fit_column_widths(ws):
             else:
                 shown = str(cell.value)
             widest = max(widest, len(shown))
-        ws.column_dimensions[col[0].column_letter].width = widest + 1
+        ws.column_dimensions[column[0].column_letter].width = widest + 1
 
 
 def export_ffts_to_excel(xlsx_path, probe_matrices, st, n_chan, probe_order,
                          layout='wide', drop_empty=True):
     """Write one workbook with a sheet per probe.
 
-    probe_matrices: {probe: (t_bins, mean, p_cnt)} or {probe: None} when a probe
+    probe_matrices: {probe: (t_bins, mean, p_cnt)}, or {probe: None} when a probe
     had no data for the window. Cells with no FFT points (p_cnt == 0) are left
-    blank rather than written as the VMIN plot floor, so the sheet reflects only
-    real measurements. layout / drop_empty are passed to _probe_dataframe.
+    blank, not written as the plot's VMIN floor, so the sheet holds only real
+    measurements. layout / drop_empty are passed to _probe_dataframe.
     """
     try:
         writer = pd.ExcelWriter(xlsx_path, engine='openpyxl')
@@ -147,172 +149,157 @@ def export_ffts_to_excel(xlsx_path, probe_matrices, st, n_chan, probe_order,
     with writer:
         for probe in probe_order:
             sheet = f'MMS{probe}'
-            mtx = probe_matrices.get(probe)
-            if mtx is None:
+            grid = probe_matrices.get(probe)
+            if grid is None:
                 pd.DataFrame({'note': ['no burst data for this window']}).to_excel(
                     writer, sheet_name=sheet, index=False)
                 _fit_column_widths(writer.sheets[sheet])
                 continue
 
-            t_bins, mean, p_cnt = mtx
+            t_bins, mean, p_cnt = grid
             df = _probe_dataframe(t_bins, mean, p_cnt, st, n_chan, with_date=True,
                                   layout=layout, drop_empty=drop_empty)
-            # wide carries a meaningful bin_index; tall's index is a throwaway RangeIndex.
+            # wide's index is the bin_index column; tall's index carries nothing.
             df.to_excel(writer, sheet_name=sheet, index=(layout == 'wide'))
 
-            # Display every power cell in scientific notation with a 2-decimal
+            # Show every power cell in scientific notation with a 2-decimal
             # mantissa (e.g. 1.85E-02); the full-precision value is kept underneath.
-            ws = writer.sheets[sheet]
-            for cells in ws.iter_rows(min_row=2, min_col=2):
-                for cell in cells:
+            worksheet = writer.sheets[sheet]
+            for row_cells in worksheet.iter_rows(min_row=2, min_col=2):
+                for cell in row_cells:
                     cell.number_format = '0.00E+00'
-            _fit_column_widths(ws)
+            _fit_column_widths(worksheet)
 
 
 def make_batch_dir(csv_dir, stamp):
-    """Create (if needed) and return csv_dir/stamp -- the per-batch subfolder
-    every CSV writer in this project uses so CSVs from ONE export call land
-    together, named by that batch's own start-end stamp. Without this, CSVs
-    from different (possibly interleaved, slow) runs mix flat in csv_dir with
-    nothing but a filename prefix to tell batches apart."""
-    path = os.path.join(csv_dir, stamp)
-    os.makedirs(path, exist_ok=True)
-    return path
+    """Create (if needed) and return csv_dir/stamp, the folder that keeps the
+    CSVs of one export call together, named by that batch's start-end stamp.
+    Without it, CSVs from different runs would sit side by side in csv_dir,
+    told apart only by a filename prefix."""
+    batch_dir = os.path.join(csv_dir, stamp)
+    os.makedirs(batch_dir, exist_ok=True)
+    return batch_dir
 
 
 def export_cell_to_csv(batch_csv_dir, key, probe, start, end, time_bins, mean_g, vmi, n_chan,
                        layout='wide'):
-    """Write one power CSV for a single (interval, probe) spectrogram cell --
-    the CSV-writing half of ShortIntervalPlotter.plot_from_fft_data's
-    export_csv_dir feature. batch_csv_dir is already the batch-grouped folder
-    (see make_batch_dir); this function only builds the cell's own filename
-    and writes it, keeping the actual export mechanics out of the plotter.
+    """Write one power CSV for one (interval, probe) spectrogram cell, for
+    ShortIntervalPlotter.plot_from_fft_data's export_csv_dir option.
+    batch_csv_dir is the batch folder (see make_batch_dir); this builds the
+    cell's filename and writes it. Returns the path written.
 
-    Reuses _probe_dataframe, so the CSV matches export_ffts_to_csv's layout.
-    That function expects a (t_bins, mean, p_cnt) triple; the plotter's cells
-    only keep mean_g (p_cnt is discarded once mean_g is built), so p_cnt is
-    reconstructed here as `mean_g != vmi` -- vmi is the floor value the
-    plotter's binning fills EVERY empty cell with, so this is an exact,
-    lossless stand-in for "did any FFT row land in this cell", not an
-    approximation. Returns the path written.
+    Uses _probe_dataframe, so the CSV has export_ffts_to_csv's layout. The
+    plotter keeps only mean_g, not the point counts, so p_cnt is rebuilt as
+    `mean_g != vmi`. That is exact: vmi is the floor value the plotter's
+    binning puts in every cell no FFT row landed in.
 
-    layout: 'wide' (default, unchanged from before this param existed) or
-    'tall' -- see _probe_dataframe's own docstring for the shape/speed
-    tradeoff (wide chokes at ~7 min/week on a long window; tall is ~1/3 the
-    time). Exposed here but left defaulting to 'wide' so existing callers'
-    CSV shape doesn't change under them -- a caller with a wide 'full'
-    column can opt into 'tall' explicitly.
+    layout: 'wide' (default) or 'tall'; see _probe_dataframe for the
+    difference.
     """
     p_cnt = (mean_g != vmi).astype(int)
     start_stamp = f'{start:%Y%m%dT%H%M%S}'
     end_stamp   = f'{end:%Y%m%dT%H%M%S}' if start.date() != end.date() else f'{end:%H%M%S}'
-    fname = f'fft_{key}_{start_stamp}-{end_stamp}_MMS{probe}.csv'
-    path = os.path.join(batch_csv_dir, fname)
+    file_name = f'fft_{key}_{start_stamp}-{end_stamp}_MMS{probe}.csv'
+    csv_path = os.path.join(batch_csv_dir, file_name)
     df = _probe_dataframe(time_bins, mean_g, p_cnt, start, n_chan, with_date=True, layout=layout)
-    df.to_csv(path, float_format='%.6e', index=(layout == 'wide'))
-    return path
+    df.to_csv(csv_path, float_format='%.6e', index=(layout == 'wide'))
+    return csv_path
 
 
 def split_rows_by_day(start, t_left_s, mean_g, p_cnt):
-    """Split one spectrogram block's rows into per-CALENDAR-DAY groups.
+    """Split one spectrogram block's rows into groups by UTC calendar day.
 
     Yields (day_midnight, offsets_from_midnight_s, mean_block, cnt_block), one
-    entry per UTC day the block touches, in ascending day order. A block that
-    starts on one day and ends on the next yields two entries whose rows,
-    concatenated, are exactly the input rows -- nothing is dropped, duplicated,
-    or re-binned at the boundary, so day N+1's file picks up precisely where
-    day N's left off.
+    entry per UTC day the block touches, in ascending day order. Concatenated,
+    the entries' rows are exactly the input rows: nothing is dropped, repeated
+    or re-binned at midnight, so day N+1's file starts exactly where day N's
+    ends.
 
-    Offsets are re-expressed relative to that day's own midnight so each day's
-    CSV stands alone: _probe_dataframe(st=day_midnight) then reconstructs the
-    same absolute UTC timestamps the un-split block would have produced.
+    Offsets are given from that day's own midnight so each day's CSV stands
+    alone: _probe_dataframe(st=day_midnight) then gives the same absolute UTC
+    timestamps the unsplit block would have.
     """
     n_time = mean_g.shape[0]
-    left = np.asarray(t_left_s[:n_time], dtype=float)
+    left_edges_s = np.asarray(t_left_s[:n_time], dtype=float)
     if n_time == 0:
         return
 
-    abs_times = pd.DatetimeIndex(pd.to_datetime(start) + pd.to_timedelta(left, unit='s'))
-    day_keys = abs_times.normalize()
-    for day in day_keys.unique().sort_values():
-        m = np.asarray(day_keys == day)
-        offsets = np.asarray((abs_times[m] - day).total_seconds(), dtype=float)
-        yield day, offsets, mean_g[m], p_cnt[m]
+    abs_times = pd.DatetimeIndex(pd.to_datetime(start) + pd.to_timedelta(left_edges_s, unit='s'))
+    row_days = abs_times.normalize()
+    for day in row_days.unique().sort_values():
+        on_day = np.asarray(row_days == day)
+        offsets_s = np.asarray((abs_times[on_day] - day).total_seconds(), dtype=float)
+        yield day, offsets_s, mean_g[on_day], p_cnt[on_day]
 
 
 def day_csv_path(request_csv_dir, key, day, probe):
-    """Canonical per-day CSV path inside one request's own folder."""
+    """The per-day CSV path inside one request's folder."""
     return os.path.join(request_csv_dir, f'fft_{key}_{day:%Y%m%d}_MMS{probe}.csv')
 
 
 def export_day_to_csv(request_csv_dir, key, probe, day, offsets_s, mean_block,
                       cnt_block, n_chan, layout='wide'):
-    """Write ONE calendar day's rows for one probe, as a single complete file.
+    """Write one calendar day's rows for one probe as one complete file.
 
-    Same _probe_dataframe shaping as every other exporter here, so a per-day
-    CSV is column-for-column identical to the equivalent slice of a single-file
-    export -- only the row range differs. The trailing max_power/min_power
-    summary _probe_dataframe adds are therefore that DAY's extremes.
+    Shaped by _probe_dataframe like every other writer here, so a per-day CSV
+    has the same columns as the matching slice of a single-file export; only
+    the rows differ. Its max_power / min_power summary is therefore that day's.
 
-    Deliberately a whole-file write, never an append: the summary rows (and, in
-    'wide', the timestamp column headers) are properties of the complete row
-    set, so a day has to be assembled before it is written. Callers streaming a
-    day in across several blocks must buffer that day and flush it once -- see
-    ShortIntervalPlotter.plot_good_chunks, which does exactly that on the day
-    rollover the chunk stream's ascending order guarantees.
+    Always a whole-file write, never an append: the summary rows (and, in
+    'wide', the timestamp column headers) depend on the whole day's rows. A
+    caller that receives a day in several blocks must collect the day and write
+    it once, as ShortIntervalPlotter.plot_good_chunks does when the day changes
+    (its chunk stream arrives in time order).
     """
     os.makedirs(request_csv_dir, exist_ok=True)
-    path = day_csv_path(request_csv_dir, key, day, probe)
+    csv_path = day_csv_path(request_csv_dir, key, day, probe)
     df = _probe_dataframe(offsets_s, mean_block, cnt_block, day, n_chan,
                           with_date=True, layout=layout)
-    df.to_csv(path, float_format='%.6e', index=(layout == 'wide'))
-    return path
+    df.to_csv(csv_path, float_format='%.6e', index=(layout == 'wide'))
+    return csv_path
 
 
 def export_ffts_to_csv(csv_dir, stamp, probe_matrices, st, n_chan, probe_order,
                        layout='wide', drop_empty=True):
-    """Write one CSV per probe in the SAME layout as the Excel sheet — the
-    long-window alternative to the workbook.
+    """Write one CSV per probe in the same layout as the Excel sheet, for windows
+    too long for a workbook.
 
-    Built from _probe_dataframe, so layout / drop_empty mean the same as there:
-    'wide' = bin rows x timestamp columns (the original sheet shape); 'tall' =
-    timestamp rows x bin columns (pandas' fast direction). The CSV exists because
-    Excel caps at ~16k columns, so a long fine-time window (a week of 0.1 s cells =
-    millions of columns) can't be a workbook; a CSV has no such cap. drop_empty omits
-    timestamps with no data, which is what keeps even the wide CSV fast at week scale.
-    Power is written in scientific notation (%.6e).
+    Built by _probe_dataframe, so layout / drop_empty mean the same as there:
+    'wide' = bin rows x timestamp columns; 'tall' = timestamp rows x bin
+    columns. Excel stops at 16,384 columns, and a week of 0.1 s cells is
+    millions, so a long window needs a CSV. drop_empty leaves out timestamps
+    with no data, which keeps even a wide CSV quick to write. Power is written
+    as %.6e.
 
-    All probes from this call land in one make_batch_dir(csv_dir, stamp)
-    subfolder, so CSVs from different runs don't mix flat in csv_dir. Returns
-    the paths written.
+    All probes of one call go into one make_batch_dir(csv_dir, stamp) folder.
+    Returns the paths written.
     """
     batch_dir = make_batch_dir(csv_dir, stamp)
     paths = []
     for probe in probe_order:
-        path = os.path.join(batch_dir, f'fft_{stamp}_MMS{probe}.csv')
-        mtx = probe_matrices.get(probe)
-        if mtx is None:
-            pd.DataFrame({'note': ['no burst data for this window']}).to_csv(path, index=False)
-            paths.append(path)
+        csv_path = os.path.join(batch_dir, f'fft_{stamp}_MMS{probe}.csv')
+        grid = probe_matrices.get(probe)
+        if grid is None:
+            pd.DataFrame({'note': ['no burst data for this window']}).to_csv(csv_path, index=False)
+            paths.append(csv_path)
             continue
 
-        t_bins, mean, p_cnt = mtx
+        t_bins, mean, p_cnt = grid
         df = _probe_dataframe(t_bins, mean, p_cnt, st, n_chan, with_date=True,
                               layout=layout, drop_empty=drop_empty)
-        # wide's index is the meaningful bin_index; tall's is a throwaway RangeIndex.
-        df.to_csv(path, float_format='%.6e', index=(layout == 'wide'))
-        paths.append(path)
+        # wide's index is the bin_index column; tall's index carries nothing.
+        df.to_csv(csv_path, float_format='%.6e', index=(layout == 'wide'))
+        paths.append(csv_path)
     return paths
 
 
 def write_bins_readme(path, bins, n_chan, meta):
-    """Regenerate the bin-index -> frequency-range README for this run's binning.
+    """Write the bin-index -> frequency-range README for this binning.
 
-    meta['start']/meta['end'] may be None -- the per-request CSV folders are
-    already named for their span, so the writer there omits it rather than
-    repeating it. Everything else in this file is a property of the binning
-    (pad/lpf_lim/num_bins), not of the data, which is why the README can be
-    written for a request whose probes had no data at all.
+    meta['start'] / meta['end'] may be None: the per-request CSV folders are
+    already named for their span, so the README there leaves it out. The rest
+    of the README depends only on the binning (pad, lpf_lim, num_bins), not on
+    the data, so it can be written for a request whose probes had no data.
     """
     ranges = _bin_index_ranges(bins, n_chan)
 
