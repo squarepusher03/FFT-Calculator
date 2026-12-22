@@ -20,16 +20,28 @@ def _paths(config_path):
 	return json.loads(out)
 
 
-def test_the_default_is_the_old_fixed_root():
-	assert app_config.DEFAULTS['data_root'] == 'E:/PlasmaCoop'
-	assert app_config.data_root() == app_config.native_path('E:/PlasmaCoop')
+def test_no_drive_is_assumed():
+	"""Graham, 2026-11-30: "I refuse to let you hard code drive letters". Nothing set: data/ beside the settings file."""
+	assert app_config.DEFAULTS['data_root'] == '' and app_config.DEFAULTS['cdf_dir'] == ''
+	beside = os.path.join(os.path.dirname(os.path.abspath(app_config.path())), 'data').replace('\\', '/')
+	assert app_config.data_root() == beside
+	assert app_config.cdf_dir() == beside + '/pydata'
 
 
-def test_no_settings_file_gives_the_paths_data_paths_had_before(tmp_path):
-	old = 'E:/PlasmaCoop' if os.name == 'nt' else '/mnt/e/PlasmaCoop'
+def test_no_settings_file_puts_every_folder_beside_it(tmp_path):
 	got = _paths(tmp_path / 'none.json')
-	assert got[:6] == [old, f'{old}/.serialized', f'{old}/corrupted.txt', f'{old}/.manifest', f'{old}/.binning',
-	                   f'{old}/batches']
+	root = str(tmp_path / 'data').replace('\\', '/')
+	assert got == [root, f'{root}/.serialized', f'{root}/corrupted.txt', f'{root}/.manifest', f'{root}/.binning',
+	               f'{root}/batches', f'{root}/pydata']
+
+
+def test_only_cdf_dir_set_puts_data_root_above_it(tmp_path):
+	"""Graham's own settings name only cdf_dir: the paths stay exactly what the old fixed default gave."""
+	cfg = tmp_path / 'cfg.json'
+	cfg.write_text(json.dumps({'cdf_dir': 'E:/PlasmaCoop/pydata'}))
+	old = app_config.native_path('E:/PlasmaCoop')
+	assert _paths(cfg) == [old, f'{old}/.serialized', f'{old}/corrupted.txt', f'{old}/.manifest', f'{old}/.binning',
+	                       f'{old}/batches', app_config.native_path('E:/PlasmaCoop/pydata')]
 
 
 def test_a_set_data_root_moves_every_working_folder_and_leaves_cdf_dir_alone(tmp_path):
@@ -39,7 +51,9 @@ def test_a_set_data_root_moves_every_working_folder_and_leaves_cdf_dir_alone(tmp
 	got = _paths(cfg)
 	assert got[:6] == [root, f'{root}/.serialized', f'{root}/corrupted.txt', f'{root}/.manifest', f'{root}/.binning',
 	                   f'{root}/batches']
-	assert got[6] == app_config.native_path('E:/PlasmaCoop/pydata')     # cdf_dir is its own setting
+	assert got[6] == f'{root}/pydata'                                    # cdf_dir not set: data_root's pydata
+	cfg.write_text(json.dumps({'data_root': 'D:/Lab/PlasmaData', 'cdf_dir': 'F:/CDFs'}))
+	assert _paths(cfg)[6] == app_config.native_path('F:/CDFs')            # set, it is its own setting
 
 
 def test_data_root_is_named_the_way_this_platform_names_it():

@@ -408,4 +408,6 @@ def main(argv):
 
 
 if __name__ == '__main__':
+	import instance_lock
+	instance_lock.take_or_exit('PlasmaCoop output explorer')   # the window's, when it started this; else its own
 	sys.exit(main(sys.argv))

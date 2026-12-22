@@ -427,52 +427,38 @@ _MODE_LOCK = threading.RLock()
 
 @contextmanager
 def validation(on):
-	"""Hold the library's file-validation mode at `on` for the block, then
-	restore whatever it was.
+	"""Hold the file-validation mode at `on` for the block, then restore whatever
+	it was.
 
-	CDF() has no validate= keyword, so the mode is the only lever; the constants
-	were characterised on 2026-09-15 (CDFgetValidate reads 1 on and 0 off;
-	VALIDATEFILEon is itself -1). Yields the mode in force on entry, as an int,
-	or None when the library could not be reached -- in which case the block
-	still runs, just without the guarantee, because failing to toggle a speed
-	optimisation must never stop a read.
+	The mode is cdf_file's (since 2026-12-14; the CDF C library's before, whose
+	CDFgetValidate read 1 on and 0 off): on, an open verifies the file's MD5
+	checksum, as the library's validation did. Yields the mode in force on entry,
+	as an int, or None when the reader could not be reached -- in which case the
+	block still runs, just without the guarantee, because failing to toggle a
+	speed optimisation must never stop a read.
 
 	NOTE: this only governs opens made INSIDE the block. The mode is
 	process-global, so any open elsewhere while a thread holds it off will also
 	be unvalidated. Every reader open has to go through here, not most of them.
 	"""
 	try:
-		from spacepy import pycdf
+		import cdf_file
 	except Exception:
 		yield None
 		return
 	with _MODE_LOCK:
+		previous = cdf_file.set_validate(on)
 		try:
-			previous = int(pycdf.lib._library.CDFgetValidate())
-		except Exception:
-			yield None
-			return
-		want = pycdf.const.VALIDATEFILEon if on else pycdf.const.VALIDATEFILEoff
-		try:
-			pycdf.lib._library.CDFsetValidate(want)
-		except Exception:
-			yield None
-			return
-		try:
-			yield previous
+			yield int(previous)
 		finally:
-			try:
-				restore = pycdf.const.VALIDATEFILEon if previous else pycdf.const.VALIDATEFILEoff
-				pycdf.lib._library.CDFsetValidate(restore)
-			except Exception:
-				pass
+			cdf_file.set_validate(previous)
 
 
 def get_mode():
-	"""1 when the library validates files on open, 0 when it does not, None when
-	the library cannot be reached. Reads the mode; changes nothing."""
+	"""1 when an open validates the file, 0 when it does not, None when the reader
+	cannot be reached. Reads the mode; changes nothing."""
 	try:
-		from spacepy import pycdf
-		return int(pycdf.lib._library.CDFgetValidate())
+		import cdf_file
+		return int(cdf_file.get_validate())
 	except Exception:
 		return None

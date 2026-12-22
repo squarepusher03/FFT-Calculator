@@ -1,0 +1,3 @@
+# This checkout's lab folder (vmlab init writes it)
+vmlab.local.json
+__pycache__/

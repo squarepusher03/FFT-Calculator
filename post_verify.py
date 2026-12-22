@@ -240,12 +240,12 @@ class Verifier:
 
 	def log(self, msg):
 		line = f'{datetime.now():%Y-%m-%d %H:%M:%S} {msg}'
-		print(line, flush=True)
 		with self.lock:
 			self.log_lines.append(line)
 			path = self.log_path
 		with open(path, 'a', encoding='utf-8') as fh:
 			fh.write(line + '\n')
+		print(line, flush=True)                   # after run.log: the log has the line whatever the console does
 
 	def staged_bytes(self):
 		total = 0
@@ -692,6 +692,12 @@ class Verifier:
 
 def main(argv):
 	if len(argv) == 3 and argv[1] == 'run':
+		# The window starts this with stdout to DEVNULL, a file in the ANSI code page (cp1252 on an English
+		# Windows): a path with characters outside it (a CJK user name) made the first print raise and the verifier
+		# exit 1 with no report (app_only_tests, 2026-12-22). Such characters print as \uXXXX instead.
+		for stream in (sys.stdout, sys.stderr):
+			if stream is not None and hasattr(stream, 'reconfigure'):
+				stream.reconfigure(errors='backslashreplace')
 		sys.path.insert(0, PROJECT)
 		try:
 			v = Verifier(argv[2])
@@ -705,4 +711,6 @@ def main(argv):
 
 
 if __name__ == '__main__':
+	import instance_lock
+	instance_lock.take_or_exit('PlasmaCoop verifier')   # the window's, when it started this; else its own
 	sys.exit(main(sys.argv))

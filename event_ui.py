@@ -18,5 +18,7 @@ if __name__ == '__main__':
 	os.environ.setdefault('MPLBACKEND', 'Agg')      # images are saved, never shown
 	import multiprocessing
 	multiprocessing.freeze_support()
+	import instance_lock
+	instance_lock.take_or_exit()                    # the one lock: no other PlasmaCoop program runs meanwhile
 	from event_window import main
 	raise SystemExit(main())

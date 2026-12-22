@@ -14,7 +14,7 @@ import os
 
 import app_config
 
-# The settings file's data_root (default E:/PlasmaCoop; was fixed here until 2026-11-25), named the way this
+# The settings file's data_root (no drive assumed; app_config.data_root; was fixed here until 2026-11-25), named the way this
 # platform names it: 'E:/...' on Windows ('nt'), '/mnt/e/...' on WSL/Linux.
 DATA_ROOT = app_config.data_root()
 

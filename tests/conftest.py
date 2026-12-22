@@ -22,3 +22,10 @@ def _own_settings_and_no_network(tmp_path, monkeypatch):
 		pytest.fail('a test reached for CDAWeb without a fake server')
 
 	monkeypatch.setattr(cdaweb, 'session_factory', no_network)
+	# The SDC's own client (sdc.py, 2026-12-16), likewise.
+	import sdc
+
+	def no_sdc():
+		pytest.fail('a test reached for the SDC without a fake server')
+
+	monkeypatch.setattr(sdc, 'session_factory', no_sdc)

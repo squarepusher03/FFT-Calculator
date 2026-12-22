@@ -51,7 +51,7 @@ while the drive held the right ones, and a CDF deleted behind a row that only th
   - the covering index (preproc_v<N>_meta) holds every metadata column, so scan, held and query read about 0.4 KB
     per file instead of the 46 KB a row's leaf page carries of its blobs (measured 2026-10-30, 300 rows).
   Measured costs on E: (venv, 20 real rows): checkpoint 75 ms and drive read 15 ms median per row; sha256 of a row's
-  blobs about 1 ms. Not covered: pycdf's CDF reads, the drive's own 64 MB cache, bad RAM in this process.
+  blobs about 1 ms. Not covered: the CDF reads (cdf_file), the drive's own 64 MB cache, bad RAM in this process.
 
 The quality test is not repeated here: ffttest._burst_records is the one place the variables are read and the
 quality test is applied, for read_burst_data and for this alike. So the quality test, the epoch conversion and the
@@ -270,6 +270,10 @@ def _connect(db, create=False):
 	through _db, which closes it."""
 	if not create and not os.path.exists(db):
 		return None
+	# Every program that uses the database holds the one lock, from its first connection until it exits (instance_lock;
+	# Graham, 2026-12-20). The app's own processes share the window's; any other program raises instance_lock.Busy.
+	import instance_lock
+	instance_lock.require()
 	new = False
 	if create:
 		os.makedirs(os.path.dirname(db) or '.', exist_ok=True)
@@ -525,19 +529,16 @@ def preprocess(cdf_path, key, probe=None):
 	"""Archived(recorded, good, signal) of one B or E CDF, from ONE open of it held until everything is read:
 	ffttest._burst_records gives every record's time (what _recorded_sample_times reads), the quality-good mask and
 	the field, and the good records' field is the FFT input exactly as read_burst_data and _compute_file_ffts take it.
-	The open skips the CDF library's validation: acquisition validated the file once already (Graham, 2026-10-29).
-	Raises when the CDF cannot be read."""
-	import cdf_validation
+	The open skips validation (cdf_file's checksum pass): acquisition validated the file once already (Graham,
+	2026-10-29). Raises when the CDF cannot be read."""
 	import ffttest
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	f = key[0]
 	if f not in ARCHIVED_FIELDS:
 		raise ValueError(f'only B and E burst files are archived, not {key!r}')
 	if probe is None:
 		probe = ffttest._burst_cdf_name(cdf_path)[0]
-	with cdf_validation.validation(False):     # the mode applies at open; the lock is held for the open alone
-		cdf = pycdf.CDF(cdf_path)
-	with cdf:
+	with open_cdf(cdf_path, validate=False) as cdf:     # no checksum pass: acquisition validated it
 		time, var, good = ffttest._burst_records(cdf, cdf_path, f, probe)
 	recorded = np.asarray(time.as_unit('ns').asi8, dtype=np.int64)
 	good = np.asarray(good, dtype=bool)

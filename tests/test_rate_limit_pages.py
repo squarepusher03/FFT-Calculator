@@ -47,8 +47,8 @@ def clock(monkeypatch):
 	mode = cdf_validation.get_mode()
 	yield state
 	if mode is not None:                                   # acquire switches validation off
-		from spacepy import pycdf
-		pycdf.lib._library.CDFsetValidate(pycdf.const.VALIDATEFILEon if mode else pycdf.const.VALIDATEFILEoff)
+		import cdf_file
+		cdf_file.set_validate(bool(mode))
 
 
 def scb_path(data, stamp='20210223100000', probe=1):

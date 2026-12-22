@@ -12,7 +12,8 @@ It shares no code with the app's FFT path: nothing is imported from ffttest, sho
 fft_excel_export or spectro. From the raw CDFs and the method as documented it rebuilds what a CSV must hold:
 
   samples   the quality-good samples (SCM qf 'GGG'; EDP quality >= 2), times TT2000 -> UTC rounded to the
-            microsecond -- checked against pycdf's own conversion on random samples of every file it reads
+            microsecond -- checked against cdflib's own conversion on random samples of every file it reads
+            (read with cdflib since 2026-12-14; pycdf before)
   windows   centres every 0.05 s on each file's own grid, from max(its stamp, first good sample - pad), until
             min(the next file's stamp, last good sample + pad + step); a window [c - pad, c + pad] is computed only
             when it holds at least n_full good samples, n_full = min(fs * 2 pad, (2 pad) // mean step) with the
@@ -154,26 +155,65 @@ def variables(field, probe, mode):
 	        f'mms{probe}_edp_quality_brst_l2')
 
 
-def utc_ns(cdf, epoch_var, rng):
-	"""Every sample's UTC time in int64 ns, rounded to the microsecond as pycdf rounds (half up). Between leap
-	seconds UTC is TT2000 plus a constant, a whole number of milliseconds (J2000 is 11:58:55.816 UTC); pycdf's
-	conversion of the first and the last sample gives it, and pycdf's conversion of random samples checks the
-	result."""
-	from spacepy import pycdf
-	raw = np.asarray(cdf.raw_var(epoch_var)[...], dtype=np.int64)
+def read_cdf(path, names):
+	"""{name: every record} of a CDF, read with cdflib (pure Python, so any path Windows can hold works; spacepy's
+	C library could not open a path outside the ANSI code page: 2026-12-14), the file's MD5 checksum verified as
+	the C library verified it, on a handle closed before this returns. TT2000 comes back as int64, CHAR as bytes.
+	The verifier's own read: nothing from the app's cdf_file."""
+	import cdflib
+	failure = None
+	try:
+		cdf = cdflib.CDF(path, validate=True)
+	except Exception as exc:              # noqa: BLE001 -- re-raised below, once cdflib's handle has gone with it
+		failure = f'{type(exc).__name__}: {exc}'
+	if failure is not None:
+		raise OSError(f'cannot open {os.path.basename(path)}: {failure}')
+	decode = cdf._read_data
+
+	def read_data(byte_stream, data_type, num_recs, num_elems, dimensions=None):
+		# One string per record (SCM's qf): its bytes, not cdflib's string-by-string decode (0.4 s a file).
+		if data_type in (51, 52) and dimensions is not None and len(dimensions) == 0:
+			return np.frombuffer(byte_stream, dtype=f'S{num_elems}', count=num_recs)
+		return decode(byte_stream, data_type, num_recs, num_elems, dimensions)
+
+	cdf._read_data = read_data          # cdflib 1.3.6, pinned in installer/requirements.lock.txt
+	try:
+		out = {}
+		for name in names:
+			vi = cdf.varinq(name)
+			n, dims = int(vi.Last_Rec) + 1, tuple(int(d) for d in (vi.Dim_Sizes or ()))
+			a = np.asarray(cdf.varget(name)) if n else np.empty((0,) + dims)
+			out[name] = a.reshape((n,) + dims)          # one record keeps its record axis too
+		return out
+	finally:
+		cdf._f.close()
+
+
+def _cdflib_utc_ns(raw):
+	"""cdflib's own TT2000 -> UTC of int64 values, as int64 ns (not rounded)."""
+	import cdflib
+	return np.asarray(cdflib.cdfepoch.to_datetime(np.asarray(raw, dtype=np.int64))).astype('datetime64[ns]').astype(np.int64)
+
+
+def utc_ns(raw, rng):
+	"""Every sample's UTC time in int64 ns, rounded half up to the microsecond (as pycdf rounded and the app
+	rounds). Between leap seconds UTC is TT2000 plus a constant, a whole number of milliseconds (J2000 is
+	11:58:55.816 UTC); cdflib's own conversion of the first and the last sample gives it, and its conversion of
+	random samples checks the result."""
+	raw = np.asarray(raw, dtype=np.int64)
 	if raw.size == 0:
 		return raw
-
-	def offset(i):
-		return int(round((ns_of(pycdf.lib.tt2000_to_datetime(int(raw[i]))) - int(raw[i])) / 1e6)) * 1_000_000
-
-	k0, k1 = offset(0), offset(raw.size - 1)
+	ends = _cdflib_utc_ns(raw[[0, -1]])
+	k0, k1 = (int(round((int(e) - int(r)) / 1e6)) * 1_000_000 for e, r in zip(ends, raw[[0, -1]]))
 	if k0 != k1:
 		raise Unverifiable('a leap second inside the file')
 	out = ((raw + k0 + 500) // 1000) * 1000
-	for i in rng.sample(range(raw.size), min(CONVERSION_PROBES, raw.size)):
-		if ns_of(pycdf.lib.tt2000_to_datetime(int(raw[i]))) != out[i]:
-			raise AssertionError(f'time conversion disagrees with pycdf at record {i}')
+	probes = np.array(rng.sample(range(raw.size), min(CONVERSION_PROBES, raw.size)), dtype=np.int64)
+	if probes.size:
+		check = (_cdflib_utc_ns(raw[probes]) + 500) // 1000 * 1000
+		bad = np.flatnonzero(check != out[probes])
+		if bad.size:
+			raise AssertionError(f'time conversion disagrees with cdflib at record {int(probes[bad[0]])}')
 	return out
 
 
@@ -181,17 +221,16 @@ class FileData:
 	"""One CDF's good samples: times (int64 ns), x, y, z (float32), plus its stamp."""
 
 	def __init__(self, path, field, probe, mode, rng):
-		from spacepy import pycdf
 		self.path, self.name = path, os.path.basename(path)
 		self.stamp_ns = ns_of(datetime.strptime(NAME.match(self.name).group(4), '%Y%m%d%H%M%S'))
 		epoch_var, data_var, q_var = variables(field, probe, mode)
-		with pycdf.CDF(path) as cdf:
-			t = utc_ns(cdf, epoch_var, rng)
-			if field == 'B':
-				good = np.asarray(cdf.raw_var(q_var)[...]) == b'GGG'
-			else:
-				good = np.asarray(cdf[q_var][...]) >= 2
-			data = np.asarray(cdf[data_var][...])
+		v = read_cdf(path, (epoch_var, data_var, q_var))
+		t = utc_ns(v[epoch_var], rng)
+		if field == 'B':
+			good = v[q_var] == b'GGG'
+		else:
+			good = v[q_var] >= 2
+		data = v[data_var]
 		self.t = t[good]
 		self.xyz = data[good].astype(np.float32, copy=False)
 		self.n_good = int(good.sum())

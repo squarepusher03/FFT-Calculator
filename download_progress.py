@@ -29,6 +29,7 @@ import time
 from collections import namedtuple
 from datetime import timedelta
 
+import app_config
 import event_export as ee
 
 # Seconds between reports while a download runs.
@@ -38,6 +39,16 @@ DATA_NAMES = {'B': 'B (SCM)', 'E': 'E (EDP)', 'F': 'FGM'}
 _STAMP_RE = re.compile(r'_(\d{14})_')
 
 Progress = namedtuple('Progress', 'done total text')
+
+# What the window calls each download source (the settings file's download.source): a short name for the
+# progress line, a long one for the Missing data dialog.
+SOURCE_NAMES = {'cdaweb': ('CDAWeb', 'CDAWeb (NASA SPDF)'),
+                'sdc': ('the SDC', 'the MMS Science Data Center (SDC)')}
+
+
+def source_names():
+	"""(short, long) names of the source downloads use: the one acquisition._default_downloader picks."""
+	return SOURCE_NAMES[app_config.download_source()]
 
 
 def _day_dirs(data_dir, inst, mode, probe, start, end):
@@ -84,6 +95,7 @@ class LandingWatcher:
 	def __init__(self, rng, missing, data_dir=None, clock=time.monotonic):
 		self.rng = rng
 		self._clock = clock
+		self._source = source_names()[0]
 		data_dir = data_dir or ee.DATA_DIR
 		by_letter = {}
 		for probe, letter in missing:
@@ -132,12 +144,12 @@ class LandingWatcher:
 		if finished:
 			text = f'Download finished: {n_files} file(s), {mb:.1f} MB in {elapsed}'
 		elif active < 0:
-			text = f'Downloading from the SDC: waiting for the first file ...   {elapsed} elapsed'
+			text = f'Downloading from {self._source}: waiting for the first file ...   {elapsed} elapsed'
 		else:
 			letter, probe = self.pairs[active]
 			newest = max(stamp for stamp, _size in landed[(letter, probe)])
 			through = max(newest, self.rng.start)
-			text = (f'Downloading from the SDC: {n_files} file(s), {mb:.1f} MB   '
+			text = (f'Downloading from {self._source}: {n_files} file(s), {mb:.1f} MB   '
 			        f'MMS{probe} {DATA_NAMES[letter]} through {ee.label_ts(through)[:16]} UTC   '
 			        f'{elapsed} elapsed')
 		return Progress(done, total, text)

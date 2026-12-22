@@ -1,0 +1,16 @@
+#!/bin/bash
+# vmlab-installer-test from WSL: vm/vmlab-installer-test <inventory|clean|run> <profile> [...]
+#   (vm/installer_test.py says more)
+# The installer against APP_OUTLINE.md, in a vmlab Windows VM, under the Windows venv's Python (another: VENV=/mnt/x/.venv).
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VENV="${VENV:-$HERE/../../.venv}"
+PY="$VENV/Scripts/python.exe"
+if [ ! -x "$PY" ]; then echo "No Python at $PY - point VENV at the Windows venv, e.g.  VENV=/mnt/c/path/to/.venv vm/vmlab-installer-test ..."; exit 1; fi
+args=(); take=""
+for a in "$@"; do
+	if [ "$take" = path ]; then case "$a" in /*) args+=("$(wslpath -w "$a")") ;; *) args+=("$a") ;; esac; take=""; continue; fi
+	case "$a" in --lab|--setup|--older) take=path ;; esac
+	args+=("$a")
+done
+# -u: progress lines appear as they happen when the output goes to a file
+exec "$PY" -u -I -X utf8 "$(wslpath -w "$HERE/installer_test.py")" "${args[@]}"

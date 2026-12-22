@@ -1,0 +1,173 @@
+# PlasmaCoop's test VMs (vm/vmlab.py). Each table is one VM. Edit freely: `vmlab build <name>` makes the VM from it.
+#
+# Every machine is laid out unlike the development PC on purpose: other drive letters (no E:, no F:), DVD drives
+# moved off D:, user names with spaces and non-ASCII characters, a FAT or exFAT drive, other locales and time
+# zones. The app, Setup and the uninstaller must not care. Nothing of this PC is linked into a VM (no shared folder,
+# network drive or clipboard; Graham, 2026-12-14): each is a fresh machine, with internet through NAT only.
+#
+# Windows: `iso` is a file name or glob in <lab>/isos (see vm/README.md for where to get each ISO).
+#   image_index / image_name pick the edition inside the ISO (`vmlab iso-info <iso>` lists them).
+#   product_key is only for an ISO that asks for one (a consumer multi-edition ISO); evaluation ISOs need none.
+# Linux: the image is Ubuntu's official cloud image, fetched and checked against Ubuntu's SHA256SUMS by `vmlab fetch`.
+#
+# Disks: one entry per extra disk. Sizes must differ from each other and from the OS disk: the guest tells its disks
+# apart by size. Windows fs: NTFS | exFAT | FAT32 (FAT32 at most 32 GB). Linux fs: ext4 | vfat | exfat.
+
+[defaults]
+cpus = 2
+memory_mb = 4096
+vram_mb = 128
+
+# ------------------------------------------------------------------------------------------------------------ Windows
+
+[win11]
+title = "Windows 11: CJK user name, data on Q: and an exFAT R:, DVDs at T: U: V:"
+os = "windows"
+vbox_ostype = "Windows11_64"
+firmware = "efi"
+tpm = "2.0"
+iso = "*[Ww]in*11*.iso"
+image_index = 1
+product_key = ""
+memory_mb = 6144
+os_disk_gb = 80
+computer_name = "W11-LAB"
+time_zone = "Pacific Standard Time"
+ui_language = "en-US"
+system_locale = "en-US"
+user_locale = "en-US"
+input_locale = "0409:00000409"
+cdrom_letters = ["T", "U", "V"]
+harness_python = true
+user = { name = "张伟 Test", full_name = "张伟 (vmlab test user)", admin = false }
+
+[[win11.disks]]
+letter = "Q"
+size_gb = 24
+fs = "NTFS"
+label = "Daten Ω"
+
+[[win11.disks]]
+letter = "R"
+size_gb = 8
+fs = "exFAT"
+label = "USB STICK"
+
+[win10]
+title = "Windows 10: German locale, Latin accented user name, data on D:, FAT32 M:, BIOS boot"
+os = "windows"
+vbox_ostype = "Windows10_64"
+firmware = "bios"
+iso = "*[Ww]in*10*.iso"
+image_index = 1
+product_key = ""
+memory_mb = 4096
+os_disk_gb = 64
+computer_name = "W10-LAB"
+time_zone = "W. Europe Standard Time"
+ui_language = "en-US"
+system_locale = "de-DE"
+user_locale = "de-DE"
+input_locale = "0409:00000409"
+cdrom_letters = ["W", "X", "Y"]
+harness_python = true
+user = { name = "Zoë Ångström", full_name = "Zoë Ångström", admin = false }
+
+[[win10.disks]]
+letter = "D"
+size_gb = 30
+fs = "NTFS"
+label = "Data"
+
+[[win10.disks]]
+letter = "M"
+size_gb = 6
+fs = "FAT32"
+label = "FAT32DRIVE"
+
+[win7]
+# PlasmaCoop's Setup says MinVersion=10.0 and Python 3.12 does not run on Windows 7: this VM shows what a Windows 7
+# user sees. No harness Python goes in; use `vmlab run win7 -- ...` to start Setup and `vmlab pull` for its log.
+# Guest Additions (needed for run/push/pull) need SHA-2 code signing: use an updated ISO, or put KB4490628 and
+# KB4474419 (.msu, from the Microsoft Update Catalog) in <lab>/isos/win7-updates/ and they are installed first.
+title = "Windows 7 SP1: British locale, user with a space, data on G:, DVDs at Y: Z:, BIOS boot"
+os = "windows"
+vbox_ostype = "Windows7_64"
+firmware = "bios"
+graphics = "vboxvga"
+iso = "*[Ww]in*7*.iso"
+image_index = 1
+product_key = ""
+updates_dir = "win7-updates"
+updates = ["KB4490628", "KB4474419"]   # installed in this order: the servicing stack, then SHA-2 support
+memory_mb = 3072
+os_disk_gb = 48
+computer_name = "W7-LAB"
+time_zone = "GMT Standard Time"
+ui_language = "en-US"                  # must be the ISO's own language (en-GB for a British ISO, and so on)
+system_locale = "en-GB"
+user_locale = "en-GB"
+input_locale = "0809:00000809"
+cdrom_letters = ["Y", "Z", "X"]
+harness_python = false
+user = { name = "Test User", full_name = "Test User", admin = false }
+
+[[win7.disks]]
+letter = "G"
+size_gb = 16
+fs = "NTFS"
+label = "DATA"
+
+# -------------------------------------------------------------------------------------------------------------- Linux
+
+[ubuntu2604]
+title = "Ubuntu 26.04 LTS desktop: German locale, home folder with a space and accents, data at '/mnt/Data Ω', FAT stick"
+os = "linux"
+vbox_ostype = "Ubuntu_64"
+firmware = "bios"
+image_base = "https://cloud-images.ubuntu.com/releases/26.04/release/"
+image_file = "ubuntu-26.04-server-cloudimg-amd64.vmdk"
+os_disk_gb = 40
+memory_mb = 4096
+hostname = "u2604-lab"
+locale = "de_DE.UTF-8"
+time_zone = "Europe/Berlin"
+desktop = true
+ssh_port = 22604
+packages = ["python3-venv", "python3-pip", "libxcb-cursor0", "exfatprogs", "dosfstools"]
+user = { name = "tester", full_name = "Zoë Ångström", home = "/home/Zoë Ångström" }
+
+[[ubuntu2604.disks]]
+mount = "/mnt/Data Ω"
+size_gb = 24
+fs = "ext4"
+label = "Data"
+
+[[ubuntu2604.disks]]
+mount = "/media/USB STICK"
+size_gb = 8
+fs = "vfat"
+label = "USBSTICK"
+
+[ubuntu2404]
+title = "Ubuntu 24.04 LTS desktop: plain English setup, data on /data"
+os = "linux"
+vbox_ostype = "Ubuntu_64"
+firmware = "bios"
+image_base = "https://cloud-images.ubuntu.com/releases/24.04/release/"
+image_file = "ubuntu-24.04-server-cloudimg-amd64.vmdk"
+os_disk_gb = 40
+memory_mb = 4096
+hostname = "u2404-lab"
+locale = "en_US.UTF-8"
+time_zone = "America/New_York"
+desktop = true
+ssh_port = 22404
+packages = ["python3-venv", "python3-pip", "libxcb-cursor0"]
+user = { name = "tester", full_name = "Test User", home = "/home/tester" }
+
+[[ubuntu2404.disks]]
+mount = "/data"
+size_gb = 16
+fs = "ext4"
+label = "data"

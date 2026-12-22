@@ -35,7 +35,7 @@ Composed from pieces the pipeline already has, not re-derived:
   * PAD, NUM_BINS, EVENT_GAP_S, TRUST_GOOD_PICKLES and the probe list are read
     from plot_biggest_spikes, so the UI and the driver cannot drift apart.
 
-All times are UTC: MMS Epoch is TT2000, and pycdf converts it to UTC.
+All times are UTC: MMS Epoch is TT2000, converted to UTC as pycdf did (cdf_file, since 2026-12-14).
 """
 import os
 import re
@@ -506,7 +506,7 @@ def fgm_runs(probe, rng, tol_s=EVENT_GAP_S, log=print):
 	stamped before it (its data may run into the range). FGM files are small
 	(1-4 MB), and _epoch_datetime64 reads their times without a datetime object
 	per sample, so this needs no cache. An unreadable file is logged and skipped."""
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	from ffttest import _epoch_datetime64
 	inst, mode = INSTRUMENTS['F']
 	files = _scan_cdf_files(data_dir=DATA_DIR, inst=inst, mode=mode, probe=probe)
@@ -518,7 +518,7 @@ def fgm_runs(probe, rng, tol_s=EVENT_GAP_S, log=print):
 	chunks = []
 	for path in usable:
 		try:
-			with pycdf.CDF(path) as cdf:
+			with open_cdf(path) as cdf:
 				t = _epoch_datetime64(cdf, 'Epoch').as_unit('ns').asi8
 		except Exception as exc:
 			log(f'  MMS{probe} FGM: cannot read {os.path.basename(path)} ({type(exc).__name__}: {exc}) -- skipped')

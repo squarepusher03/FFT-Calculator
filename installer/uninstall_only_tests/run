@@ -1,0 +1,13 @@
+#!/bin/bash
+# UNINSTALLER ONLY: installer/uninstall_only_tests/run [--cases quick|all|<names>] [--setup <exe>]   (run.py says more)
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VENV="${VENV:-$HERE/../../../.venv}"
+PY="$VENV/Scripts/python.exe"
+[ -x "$PY" ] || { echo "No Python at $PY - point VENV at the Windows venv"; exit 1; }
+args=(); take=""
+for a in "$@"; do
+	if [ -n "$take" ]; then case "$a" in /*) a="$(wslpath -w "$a")" ;; esac; take=""; fi
+	case "$a" in --setup|--lab) take=1 ;; esac
+	args+=("$a")
+done
+exec "$PY" -u -I -X utf8 "$(wslpath -w "$HERE/run.py")" "${args[@]}"

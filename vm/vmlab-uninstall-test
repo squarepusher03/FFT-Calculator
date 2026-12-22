@@ -1,0 +1,16 @@
+#!/bin/bash
+# vmlab-uninstall-test from WSL: vm/vmlab-uninstall-test <profile> [--setup <exe>] [--keep]
+#   (vm/uninstall_test.py says more)
+# Every uninstall path a user can take, in a vmlab Windows VM, under the Windows venv's Python (another: VENV=/mnt/x/.venv).
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VENV="${VENV:-$HERE/../../.venv}"
+PY="$VENV/Scripts/python.exe"
+if [ ! -x "$PY" ]; then echo "No Python at $PY - point VENV at the Windows venv, e.g.  VENV=/mnt/c/path/to/.venv vm/vmlab-uninstall-test ..."; exit 1; fi
+args=(); take=""
+for a in "$@"; do
+	if [ "$take" = path ]; then case "$a" in /*) args+=("$(wslpath -w "$a")") ;; *) args+=("$a") ;; esac; take=""; continue; fi
+	case "$a" in --lab|--setup) take=path ;; esac
+	args+=("$a")
+done
+# -u: progress lines appear as they happen when the output goes to a file
+exec "$PY" -u -I -X utf8 "$(wslpath -w "$HERE/uninstall_test.py")" "${args[@]}"

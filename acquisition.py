@@ -81,6 +81,7 @@ import cdaweb
 import cdf_validation
 import ffttest
 import preproc_archive
+import sdc
 
 # Field letter -> (instrument, mode): the directory layout _scan_cdf_files reads and
 # the datatype pyspedas downloads. B's mode follows its burst selection (scb or schb,
@@ -355,24 +356,22 @@ def _status_from_exitcode(code):
 	return FAILED       # a refusal, a crash (1), a kill (negative), or anything unexpected
 
 
-def _sdc_download(inst, mode, probes, start, end, data_dir):
-	"""One SDC download of [start, end] for `probes`, in a subprocess bounded by
-	ffttest.DOWNLOAD_TIMEOUT_S, as attempt_download runs it. Returns OK, RATE_LIMITED
-	or FAILED.
+def _sdc_download(inst, mode, probes, start, end, data_dir, cancelled=None, log=print):
+	"""One SDC download of [start, end] for `probes`, through sdc.py: the files pyspedas would have fetched, by the
+	same two requests, one at a time, no new file started after ffttest.DOWNLOAD_TIMEOUT_S (pyspedas' process was
+	stopped then). Returns OK, RATE_LIMITED or FAILED. Paced by _PACER (it names no pacer).
+
+	pyspedas is not used since 2026-12-16 (Graham: "look for another way to access SDC without using pyspedas"):
+	importing it brought 25 packages the app never uses, and it wrote 429 pages as CDFs. _download_and_report, which
+	ran pyspedas in a process of its own, is kept but no longer called from here.
 
 	The caller holds ffttest._download_lock (see _fetch), which is why this does not
 	take it: the pacing wait and the call are one critical section."""
-	probe_list = [str(p) for p in probes]
-	trange = [start.strftime('%Y-%m-%d/%H:%M:%S'), end.strftime('%Y-%m-%d/%H:%M:%S')]
-	proc = multiprocessing.Process(target=_download_and_report, args=(inst, mode, probe_list, trange, data_dir))
-	proc.start()
-	proc.join(timeout=ffttest.DOWNLOAD_TIMEOUT_S)
-	if proc.is_alive():
-		print(f'Download for {inst} {trange} exceeded {ffttest.DOWNLOAD_TIMEOUT_S}s -- killing it.')
-		proc.terminate()
-		proc.join()
-		return FAILED
-	return _status_from_exitcode(proc.exitcode)
+	return sdc.download(inst, mode, [str(p) for p in probes], start, end, data_dir, cancelled=cancelled, log=log,
+	                    time_limit=ffttest.DOWNLOAD_TIMEOUT_S)
+
+
+_sdc_download.wants_context = True
 
 
 def _cdaweb_download(inst, mode, probes, start, end, data_dir, cancelled=None, log=print):
@@ -862,25 +861,23 @@ def _archive_and_verify(letter, inst, mode, probes, start, end, lo, data_dir, pi
 
 
 def skip_validation_on_open():
-	"""Switch the CDF library's validate-on-open off for this process; the mode it
-	reads back (0), or None when the library cannot be reached.
+	"""Switch validate-on-open off for this process; the mode it reads back (0), or
+	None when the reader cannot be reached.
 
 	Only after acquisition: every file the compute phase opens has just been
-	validated, so the ~60 ms structural walk per open buys nothing (Graham,
-	2026-09-27, Q5). acquire()'s own checks hold the mode on through
-	cdf_validation.validation(True), which takes the same lock as this and restores
-	'off' afterwards, so a download thread acquiring the next request while this
-	one computes still validates what it receives.
+	validated, so the checksum pass per open (the C library's ~60 ms structural walk
+	until 2026-12-14; cdf_file's MD5 now) buys nothing (Graham, 2026-09-27, Q5).
+	acquire()'s own checks hold the mode on through cdf_validation.validation(True),
+	which takes the same lock as this and restores 'off' afterwards, so a download
+	thread acquiring the next request while this one computes still validates what
+	it receives.
 
-	The mode is per process. Pool workers start with the library default (on) and
-	keep paying the 60 ms until they are started with it off."""
+	The mode is per process. Pool workers start with the default (on) and keep
+	paying for it until they are started with it off."""
 	try:
-		from spacepy import pycdf
+		import cdf_file
 	except Exception:
 		return None
 	with cdf_validation._MODE_LOCK:
-		try:
-			pycdf.lib._library.CDFsetValidate(pycdf.const.VALIDATEFILEoff)
-		except Exception:
-			return None
+		cdf_file.set_validate(False)
 	return cdf_validation.get_mode()

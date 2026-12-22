@@ -784,10 +784,13 @@ def _epoch_datetime64(cdf, epoch_var):
 	(nsec/1000 + 0.5 -- truncating instead disagreed on half the samples).
 	Verified bit-identical on B, E and FGM burst files, 18-26x faster.
 
-	Only the first and last samples go through pycdf: they give the offset and
+	Only the first and last samples go through the full conversion: they give the offset and
 	the datetime unit this pandas produces. The original full conversion runs
 	instead when the column is empty, holds the TT2000 fill value, or its two
 	ends disagree on the offset (a leap second inside the file).
+
+	Since 2026-12-14 the CDF is read through cdf_file (cdflib), whose
+	tt2000_to_datetime makes each datetime exactly as pycdf did.
 	"""
 	raw = np.asarray(cdf.raw_var(epoch_var)[:], dtype=np.int64)
 	if raw.size == 0 or raw.min() == np.iinfo(np.int64).min:
@@ -843,9 +846,9 @@ def _cdf_to_df(cdf_path, key, probe: int = 1, n_records=None):
 	n_records: read only the file's first n_records records, every variable
 	alike -- read_burst_data's seam read. None reads the whole file.
 	"""
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	f = key[0]
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		if n_records is not None:
 			cdf = _CdfRecords(cdf, 0, n_records)
 		if f == 'F':
@@ -902,7 +905,7 @@ def cdf_time_bounds(cdf_path, key='B', probe: int = 1):
 	filename does not give it — burst files are not contiguous, so the next
 	file's start overestimates this end. Returns (None, None) if empty.
 	"""
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	f = key[0]
 	a = _archived_row(cdf_path, key)
 	if a is not None:
@@ -911,7 +914,7 @@ def cdf_time_bounds(cdf_path, key='B', probe: int = 1):
 		ends = _archive_time_index(a.recorded[[0, -1]])
 		return ends[0], ends[1]
 	epoch_var = 'Epoch' if f in ('B', 'F') else f'mms{probe}_edp_epoch_brst_l2'
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		ev = cdf[epoch_var]
 		n = len(ev)
 		if n == 0:
@@ -996,9 +999,9 @@ def _scm_good_segments(cdf_path, probe):
 	a = _archived_row(cdf_path, 'B')
 	if a is not None:
 		return _record_runs(_archive_time_index(a.recorded), a.good) if a.recorded.size else []
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	import time as _time_mod  # TEMP diagnostic (see the qf prints below) -- remove with the prints
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		n = len(cdf['Epoch'])
 		if n == 0:
 			return []
@@ -1105,9 +1108,9 @@ def _edp_good_segments(cdf_path, probe):
 	a = _archived_row(cdf_path, 'E')
 	if a is not None:
 		return _record_runs(_archive_time_index(a.recorded), a.good) if a.recorded.size else []
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	epoch_var = f'mms{probe}_edp_epoch_brst_l2'
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		if len(cdf[epoch_var]) == 0:
 			return []
 		time = _epoch_datetime64(cdf, epoch_var)
@@ -1426,7 +1429,7 @@ def _scm_mode(cdf_path):
 
 
 class _CdfRecords:
-	"""A pycdf CDF seen through records [start, stop) of every variable.
+	"""An open CDF (cdf_file) seen through records [start, stop) of every variable.
 
 	Covers exactly what _cdf_to_df and _epoch_datetime64 do with a CDF --
 	cdf[name] and cdf.raw_var(name), then len() and slices of those -- so both
@@ -1443,7 +1446,7 @@ class _CdfRecords:
 
 
 class _VarRecords:
-	"""One pycdf variable seen through records [start, stop). Slices only."""
+	"""One CDF variable (cdf_file) seen through records [start, stop). Slices only."""
 
 	def __init__(self, var, start, stop):
 		self._var, self._start, self._stop = var, start, stop
@@ -1467,9 +1470,9 @@ def _records_before(cdf_path, key, probe, until_ns, fs):
 	many records reach until_ns, a gap only stretches them further in time, and a
 	quarter second more is margin. The last record's time is checked all the same;
 	a head that still stops short means the whole file."""
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	epoch_var = 'Epoch' if key[0] in ('B', 'F') else f'mms{probe}_edp_epoch_brst_l2'
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		n = len(cdf[epoch_var])
 		if n == 0:
 			return None
@@ -1543,8 +1546,8 @@ def _good_sample_times(cdf_path, key, probe):
 	a = _archived_row(cdf_path, key)
 	if a is not None:
 		return a.times
-	from spacepy import pycdf
-	with pycdf.CDF(cdf_path) as cdf:
+	from cdf_file import open_cdf
+	with open_cdf(cdf_path) as cdf:
 		if key[0] == 'B':
 			time = _epoch_datetime64(cdf, 'Epoch')
 			qf_var = f'mms{probe}_scm_qf_scm123_{_scm_mode(cdf_path)}_brst_l2'
@@ -1566,9 +1569,9 @@ def _recorded_sample_times(cdf_path, key, probe):
 	a = _archived_row(cdf_path, key)
 	if a is not None:
 		return a.recorded
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	epoch_var = 'Epoch' if key[0] == 'B' else f'mms{probe}_edp_epoch_brst_l2'
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		return _epoch_datetime64(cdf, epoch_var).as_unit('ns').asi8
 
 
@@ -1826,7 +1829,7 @@ def pair_with_next_cdf(data_files, data_dir, inst, mode, probe: int = 1, check=N
 def _check_cdf(cdf_path, key, probe):
 	"""Raise unless the first and last record of every variable _cdf_to_df
 	reads from this CDF can be read."""
-	from spacepy import pycdf
+	from cdf_file import open_cdf
 	f = key[0]
 	if f == 'F':
 		names = ('Epoch', f'mms{probe}_fgm_b_gse_brst_l2')
@@ -1836,7 +1839,7 @@ def _check_cdf(cdf_path, key, probe):
 	else:
 		names = (f'mms{probe}_edp_epoch_brst_l2', f'mms{probe}_edp_dce_gse_brst_l2',
 		         f'mms{probe}_edp_quality_brst_l2')
-	with pycdf.CDF(cdf_path) as cdf:
+	with open_cdf(cdf_path) as cdf:
 		n = len(cdf[names[0]])
 		for name in names:
 			var = cdf.raw_var(name)

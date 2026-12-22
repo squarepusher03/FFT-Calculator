@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# The main application's own test suite (app_only_tests/README.md), run in the test VM (vmlab-win11) on what
+# PlasmaCoop's Setup installs there and nothing else.
+#
+#   app_only_tests/run                         reset the VM, install the newest Setup, run every test, switch the VM off
+#   app_only_tests/run --cases quick           leave out the slow tests (windows in a subprocess, the verifier process)
+#   app_only_tests/run -k parseval             only the tests whose name holds "parseval" (and/or/not work too)
+#   app_only_tests/run test_export.py ...      only these files (or file::test)
+#   --setup FILE      another Setup (default: the newest in <data>/installer_build/output)
+#   --dir 'X:\Apps'   install there (default: Setup's own default, under the test user's profile)
+#   --no-reset        use the VM as it is now (it must still pass the clean check), then install
+#   --again           no reset and no install: run once more on the install the VM has now (after a run with --keep)
+#   --keep            leave the VM running afterwards (default: switch it off)
+#
+# The VM is the clean machine: it is reset to its 'base' snapshot (no Python, no packages), and only the Setup and
+# this folder go in, by guest control (vm/vmlab). Results come back to <lab>/runs/app-tests-<time>/.
+# vm/vmlab runs on this PC's Windows venv Python, only to drive VirtualBox; nothing of it enters the VM.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$HERE")"
+VMLAB="$REPO/vm/vmlab"
+PROFILE=win11
+CASES=full; SETUP=""; DIR=""; AGAIN=0; NORESET=0; KEEP=0; SELECT=""; TESTS=()
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--cases) CASES="$2"; shift 2;;
+		--setup) SETUP="$2"; shift 2;;
+		--dir) DIR="$2"; shift 2;;
+		--again) AGAIN=1; NORESET=1; shift;;
+		--no-reset) NORESET=1; shift;;
+		--keep) KEEP=1; shift;;
+		-k) SELECT="$2"; shift 2;;
+		-h|--help) sed -n '2,18p' "$0"; exit 0;;
+		-*) echo "run: unknown option $1" >&2; exit 2;;
+		*) TESTS+=("$(basename "$1")"); shift;;
+	esac
+done
+case "$CASES" in quick|full) ;; *) echo "run: --cases quick|full" >&2; exit 2;; esac
+
+LAB_WIN="$(sed -n 's/.*"lab": *"\(.*\)".*/\1/p' "$REPO/vm/vmlab.local.json" | sed 's/\\\\/\\/g')"
+LAB="$(wslpath -u "$LAB_WIN")"
+if [ -z "$SETUP" ]; then
+	SETUP="$(ls -t "$(dirname "$LAB")"/installer_build/output/PlasmaCoop-Setup-*.exe 2>/dev/null | head -1 || true)"
+fi
+[ -f "$SETUP" ] || { echo "run: no Setup found (make installer, or --setup FILE)" >&2; exit 2; }
+STAMP="$(date +%Y%m%d-%H%M%S)"
+RUNS="$LAB/runs/app-tests-$STAMP"
+mkdir -p "$RUNS"
+IO='C:\vmlab-io\app-tests'
+echo "Setup: $SETUP"
+echo "results: $RUNS"
+
+others="$("$VMLAB" list 2>/dev/null | tr -d '\r' | awk -v me="$PROFILE" '$2 == "running" && $1 != me {print $1}' || true)"
+if [ -n "$others" ]; then echo "run: another VM is running (one VM at a time): $others" >&2; exit 2; fi
+
+if [ "$NORESET" = 0 ]; then
+	echo "== resetting the VM to its clean snapshot"
+	"$VMLAB" reset "$PROFILE"
+fi
+"$VMLAB" run "$PROFILE" -- powershell.exe -NoProfile -Command \
+	"Remove-Item -LiteralPath '$IO\\app_only_tests','$IO\\results' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path '$IO' | Out-Null" >/dev/null
+if [ "$AGAIN" = 0 ]; then
+	"$VMLAB" push "$PROFILE" "$SETUP" "$IO"
+fi
+"$VMLAB" push "$PROFILE" "$HERE" "$IO"
+
+guest=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$IO\\app_only_tests\\vm_guest.ps1"
+       -Setup "$IO\\$(basename "$SETUP")" -Cases "$CASES")
+[ -n "$DIR" ] && guest+=(-Dir "$DIR")
+[ -n "$SELECT" ] && guest+=(-Select "$SELECT")
+[ "${#TESTS[@]}" -gt 0 ] && guest+=(-Tests "${TESTS[*]}")
+[ "$AGAIN" = 1 ] && guest+=(-NoInstall)
+echo "== in the VM: clean check, install, suite"
+set +e
+"$VMLAB" run "$PROFILE" -- "${guest[@]}" | tee "$RUNS/console.log"
+rc=${PIPESTATUS[0]}
+set -e
+"$VMLAB" pull "$PROFILE" "$IO\\results" "$(wslpath -w "$RUNS")" || echo "run: could not copy the results out" >&2
+if [ "$KEEP" = 0 ]; then
+	"$VMLAB" down "$PROFILE" || true
+fi
+echo "== suite exit code $rc; results in $RUNS"
+exit "$rc"

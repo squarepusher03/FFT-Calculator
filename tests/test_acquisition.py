@@ -28,7 +28,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault('MPLBACKEND', 'Agg')
 
-pycdf = pytest.importorskip('spacepy.pycdf')
+pycdf = pytest.importorskip('spacepy.pycdf')       # writes the test CDFs; the app reads them with cdf_file
+import cdf_file  # noqa: E402
 
 import acquisition
 import cdf_validation
@@ -55,7 +56,7 @@ def clock(monkeypatch):
 	mode = cdf_validation.get_mode()
 	yield state
 	if mode is not None:
-		pycdf.lib._library.CDFsetValidate(pycdf.const.VALIDATEFILEon if mode else pycdf.const.VALIDATEFILEoff)
+		cdf_file.set_validate(bool(mode))
 
 
 def path_of(data, stamp, probe=1, version='v1.0.0'):
@@ -485,7 +486,7 @@ def test_the_library_validates_during_acquisition_and_not_after(roots, monkeypat
 	modes = []
 	real = ffttest._check_cdf
 	monkeypatch.setattr(ffttest, '_check_cdf', lambda *a: modes.append(cdf_validation.get_mode()) or real(*a))
-	pycdf.lib._library.CDFsetValidate(pycdf.const.VALIDATEFILEon if before == 'on' else pycdf.const.VALIDATEFILEoff)
+	cdf_file.set_validate(before == 'on')
 	run(data, cache, T(5), T(7), download=False)
 	assert modes == [1, 1, 1]
 	assert cdf_validation.get_mode() == 0

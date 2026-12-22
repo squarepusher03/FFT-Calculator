@@ -13,10 +13,13 @@ memory (Graham, 2026-10-29); save() keeps that copy current, so a hand edit made
 the next start.
 
   data_root  the folder the app keeps its working files in (FFT scratch, manifests, sidecars, the validation
-             registry), written the Windows way ('E:/PlasmaCoop'); data_paths builds its folders from it. Graham,
+             registry), written the Windows way ('D:/Lab/PlasmaCoop'); data_paths builds its folders from it. Graham,
              2026-11-25, for the installer: other PCs have no E: drive. The installer writes it.
-  cdf_dir    the folder CDFs are downloaded to and read from, written the Windows way ('E:/PlasmaCoop/pydata').
-             WSL reads the same folder as /mnt/e/PlasmaCoop/pydata: native_path() makes the swap.
+  cdf_dir    the folder CDFs are downloaded to and read from, written the Windows way ('D:/Lab/PlasmaCoop/pydata').
+             WSL reads the same folder as /mnt/d/Lab/PlasmaCoop/pydata: native_path() makes the swap.
+             No drive is assumed (Graham, 2026-11-30: "I refuse to let you hard code drive letters"): left out, they
+             follow each other (data_root is the folder above cdf_dir, cdf_dir is data_root/pydata), and with
+             neither, data_root is data/ beside the settings file (an installed app's main folder).
   download   source: 'cdaweb' (NASA SPDF's CDAWeb, the default since 2026-10-06) or 'sdc' (the LASP SDC through
              pyspedas, as before); concurrent: how many files CDAWeb downloads at once.
   archive    the preprocessed archive: enabled (default off), delete_cdfs, verify_each_request, verify_on_launch
@@ -34,8 +37,8 @@ VERSION = 1
 
 DEFAULTS = {
 	'version': VERSION,
-	'data_root': 'E:/PlasmaCoop',
-	'cdf_dir': 'E:/PlasmaCoop/pydata',
+	'data_root': '',                 # '' = not set: see data_root()
+	'cdf_dir': '',                   # '' = not set: see cdf_dir()
 	'download': {'source': 'cdaweb', 'concurrent': 8},     # Graham: "CDAWeb at 8 at a time"
 	# The preprocessed archive (preproc_archive), off unless turned on (wired 2026-11-03). Graham, 11-03: verify each
 	# request's data before use, and scan the whole archive in the background without end, requests first.
@@ -125,13 +128,22 @@ def native_path(p, nt=None):
 
 
 def data_root(cfg=None):
-	"""The app's working-files folder, as this platform names it."""
-	return native_path((cfg or load())['data_root'])
+	"""The app's working-files folder, as this platform names it. Not set: the folder above cdf_dir if that is set,
+	else data/ beside the settings file. No drive is assumed."""
+	cfg = cfg or load()
+	if cfg.get('data_root'):
+		return native_path(cfg['data_root'])
+	if cfg.get('cdf_dir'):
+		return native_path(str(cfg['cdf_dir']).replace('\\', '/').rstrip('/').rsplit('/', 1)[0])
+	return os.path.join(os.path.dirname(os.path.abspath(path())), 'data').replace('\\', '/')
 
 
 def cdf_dir(cfg=None):
-	"""The CDF download folder, as this platform names it."""
-	return native_path((cfg or load())['cdf_dir'])
+	"""The CDF download folder, as this platform names it. Not set: data_root's pydata."""
+	cfg = cfg or load()
+	if cfg.get('cdf_dir'):
+		return native_path(cfg['cdf_dir'])
+	return data_root(cfg).rstrip('/') + '/pydata'
 
 
 def download_source(cfg=None):

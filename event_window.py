@@ -30,7 +30,7 @@ import preproc_archive
 import event_export as ee
 import event_images
 import ffttest
-from download_progress import download_with_progress
+from download_progress import download_with_progress, source_names
 
 # One colour per spacecraft, as (text, row tint). The mission's own scheme paints
 # MMS1 black, but a black-on-grey row reads as chrome -- a heading, a disabled
@@ -438,7 +438,7 @@ class EventWindow(QMainWindow):
 		box = QGroupBox('Downloads')
 		grid = QGridLayout(box)
 		self.download_source = QComboBox()
-		for source, text in (('cdaweb', 'CDAWeb (NASA SPDF)'), ('sdc', 'MMS SDC (LASP, through pyspedas)')):
+		for source, text in (('cdaweb', 'CDAWeb (NASA SPDF)'), ('sdc', 'MMS SDC (LASP)')):
 			self.download_source.addItem(text, source)
 		self.download_concurrent = QSpinBox()
 		self.download_concurrent.setRange(1, 32)
@@ -851,7 +851,7 @@ class EventWindow(QMainWindow):
 				def download(task):
 					download_with_progress(rng, missing, report=task.progress.emit, cancelled=cancel.is_set)
 					return ee.check_coverage(rng, fields + ('F',), probes, cancelled=cancel.is_set)
-				self._start('Downloading from the SDC ...', download,
+				self._start(f'Downloading from {source_names()[0]} ...', download,
 				            lambda cov: self._discover(rng, fields, probes, cov))
 				return
 		self._discover(rng, fields, probes, coverage)
@@ -881,7 +881,8 @@ class EventWindow(QMainWindow):
 		box.setIcon(QMessageBox.Question)
 		box.setWindowTitle('Missing data')
 		box.setText(f'{lead}: {names}.')
-		box.setInformativeText('Download it from the MMS Science Data Center now? Whatever the SDC has '
+		short, long = source_names()
+		box.setInformativeText(f'Download it from {long} now? Whatever {short} has '
 		                       'for this range is fetched; this can take a while.')
 		download = box.addButton('Download', QMessageBox.AcceptRole)
 		box.addButton("Don't download", QMessageBox.RejectRole)

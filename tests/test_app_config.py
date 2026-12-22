@@ -21,7 +21,8 @@ def test_a_partial_file_keeps_the_defaults_it_leaves_out():
 		json.dump({'download': {'concurrent': 4}, 'event_ui': {'fce': True}}, fh)
 	cfg = app_config.load()
 	assert cfg['download'] == {'source': 'cdaweb', 'concurrent': 4}
-	assert cfg['cdf_dir'] == 'E:/PlasmaCoop/pydata' and cfg['event_ui'] == {'fce': True}
+	assert cfg['cdf_dir'] == '' and cfg['event_ui'] == {'fce': True}      # not set: no drive assumed
+	assert app_config.cdf_dir(cfg) == app_config.data_root(cfg) + '/pydata'
 
 
 @pytest.mark.parametrize('content', ['', 'not json', '[1, 2]'])
