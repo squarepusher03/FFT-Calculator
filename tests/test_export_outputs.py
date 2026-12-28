@@ -21,7 +21,8 @@ EVENT = ee.Event(1, 'B', START, START + timedelta(seconds=2), False, False)
 
 def settings(root, **kw):
 	rng = ee.RequestRange(datetime(2021, 2, 23), datetime(2021, 2, 24))
-	return ee.ExportSettings(root=str(root), rng=rng, fields=('B',), lpf_hz=3000, fce=kw.pop('fce', False), **kw)
+	return ee.ExportSettings(root=str(root), rng=rng, fields=('B',), lpf_hz=3000, fce=kw.pop('fce', False),
+	                         span=ee.events_span([EVENT]), **kw)
 
 
 @pytest.fixture

@@ -41,12 +41,19 @@ def test_end_before_start_is_refused():
 		ee.resolve_range(date(2021, 2, 23), time(10), date(2021, 2, 23), time(9))
 
 
+def _event(probe, start, end, field='B'):
+	return ee.Event(probe, field, start, end, False, False)
+
+
 def test_folder_names():
-	whole = ee.resolve_range(date(2021, 2, 23), None, date(2021, 2, 24), None)
-	assert ee.top_folder_name(whole, ('E', 'B'), 3000, True) == '2021-02-23_2021-02-24_BE_pad0.25s_bins25_lpf3000Hz_fce'
-	timed = ee.resolve_range(date(2021, 2, 23), time(10), date(2021, 2, 25), None)
-	assert ee.top_folder_name(timed, ('B',), 2000, False) == \
-		'2021-02-23-10H-00M-00.00S_2021-02-26-00H-00M-00.00S_B_pad0.25s_bins25_lpf2000Hz'
+	# The request folder spans the earliest selected event's start to the latest one's end (Graham, 2026-12-28)
+	events = [_event(2, datetime(2021, 2, 23, 22, 0), datetime(2021, 2, 23, 22, 30)),
+	          _event(1, datetime(2021, 2, 23, 21, 24, 55, 59999), datetime(2021, 2, 23, 21, 53, 0, 999999)),
+	          _event(1, datetime(2021, 2, 24, 1, 0), datetime(2021, 2, 24, 2, 10, 2, 400000), 'E')]
+	assert ee.top_folder_name(ee.events_span(events), ('E', 'B'), 3000, True) == \
+		'2021-02-23-21H-24M-55.05S_2021-02-24-02H-10M-02.40S_BE_pad0.25s_bins25_lpf3000Hz_fce'
+	assert ee.top_folder_name(ee.events_span(events[:1]), ('B',), 2000, False) == \
+		'2021-02-23-22H-00M-00.00S_2021-02-23-22H-30M-00.00S_B_pad0.25s_bins25_lpf2000Hz'
 	assert ee.event_folder_name(datetime(2021, 2, 23, 21, 24, 55, 59999), datetime(2021, 2, 23, 21, 53, 0, 999999)) == \
 		'2021-02-23-21H-24M-55.05S_2021-02-23-21H-53M-00.99S'
 
@@ -68,7 +75,8 @@ def test_frequency_ceiling_bounds():
 
 def _settings(**kw):
 	rng = ee.resolve_range(date(2021, 2, 23), None, date(2021, 2, 23), None)
-	base = dict(root='/tmp/x', rng=rng, fields=('B',), lpf_hz=3000, fce=False)
+	span = (datetime(2021, 2, 23, 21, 24, 55, 59999), datetime(2021, 2, 23, 21, 53, 0, 999999))
+	base = dict(root='/tmp/x', rng=rng, fields=('B',), lpf_hz=3000, fce=False, span=span)
 	return ee.ExportSettings(**{**base, **kw})
 
 
@@ -90,4 +98,5 @@ def test_power_scale_is_validated():
 
 def test_top_dir_is_under_the_chosen_root():
 	s = _settings()
-	assert s.top_dir == os.path.join('/tmp/x', '2021-02-23_2021-02-23_B_pad0.25s_bins25_lpf3000Hz')
+	assert s.top_dir == os.path.join('/tmp/x', '2021-02-23-21H-24M-55.05S_2021-02-23-21H-53M-00.99S_B_pad0.25s_bins25_'
+	                                           'lpf3000Hz')

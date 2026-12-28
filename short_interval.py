@@ -40,7 +40,7 @@ from ffttest import (
 	cdf_check,
 	find_local_cdfs,
 	pair_with_next_cdf,
-	_compute_file_ffts,
+	_file_windows,
 	cdf_time_bounds,
 	get_or_compute_fft,
 	_fft_pickle_path, collect_fft_data,
@@ -145,6 +145,7 @@ class _FftGrid:
 		self.p_sum = None
 		self.p_cnt = None
 		self.saw_data = False
+		self._channel_cache = {}      # window length -> (bin_index, channels), see _channels_of
 
 	@property
 	def usable(self):
@@ -208,6 +209,54 @@ class _FftGrid:
 		        np.bincount(flat_index, weights=power, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan),
 		        np.bincount(flat_index, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan))
 
+	def partial_from_windows(self, windows):
+		"""partial(windows.frame()) computed from the windows themselves (ffttest.FileWindows), without the frame:
+		the same cells and the same np.bincount over the same (cell, power) sequence, so the same partial bit for
+		bit. Each window's rows share one column, so the column, the time test and the channels (one map per
+		window length) are worked out per window rather than per row."""
+		if not len(windows):
+			return None
+		times = windows.centres_ns.astype('datetime64[ns]')
+		inside = np.nonzero((times >= self.start_ns64) & (times <= self.end_ns64))[0]
+		if inside.size == 0:
+			return None
+		seconds = (windows.centres_ns[inside] - self.st_ns) / 1e9
+		columns = np.floor(seconds / self.display_dt + 1e-9).astype(int)
+		cell_columns, cell_channels, cell_power = [], [], []
+		for window, column in zip(inside, columns):
+			if column < 0 or column >= self.n_time:
+				continue
+			bin_index, channels = self._channels_of(windows.lengths[window])
+			if channels.size:
+				cell_columns.append(column)
+				cell_channels.append(channels)
+				cell_power.append(windows.power[window][bin_index])
+		if not cell_columns:
+			return None
+		first_col = min(cell_columns)
+		n_cols = max(cell_columns) - first_col + 1
+		flat_index = np.concatenate([(column - first_col) * self.n_chan + channels
+		                             for column, channels in zip(cell_columns, cell_channels)])
+		power = np.concatenate(cell_power)
+		return (first_col,
+		        np.bincount(flat_index, weights=power, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan),
+		        np.bincount(flat_index, minlength=n_cols * self.n_chan).reshape(n_cols, self.n_chan))
+
+	def _channels_of(self, length):
+		"""(bin_index, channels) for windows of one ffttest._WindowLength: which of its kept bins this grid takes,
+		and the channel of each -- partial()'s ceiling, its DC-at-1-Hz rule, _channelize and its channel test."""
+		found = self._channel_cache.get(length.n_samples)
+		if found is None:
+			freqs = length.kept_freqs
+			under_ceiling = np.nonzero(freqs <= self.lpf_lim)[0]
+			kept = freqs[under_ceiling].copy()
+			kept[kept == 0] = 1                     # the DC bin is counted at 1 Hz, as in partial()
+			channel_of = {freq: ShortIntervalPlotter._channelize(freq, self.bins) for freq in np.unique(kept)}
+			channels = np.array([channel_of[freq] for freq in kept], dtype=int)
+			valid = (channels >= 0) & (channels < self.n_chan)
+			found = self._channel_cache[length.n_samples] = (under_ceiling[valid], channels[valid])
+		return found
+
 	def result(self):
 		"""The same 8-tuple _bin_fft_dataframe returns, or None if nothing landed."""
 		if not self.saw_data:
@@ -226,21 +275,21 @@ def _bin_fft_job(job):
 
 	job is (fft_job, targets): fft_job the tuple ffttest._plan_fft_jobs builds (the one _compute_fft_job takes),
 	targets [(target_id, (key, pad, start, end, binning, step)), ...]. The file's spectra are computed in memory by
-	_compute_file_ffts, and each target gets _FftGrid.partial of them -- the cells the rows fall in, which the
-	parent folds into that window's grid. Nothing is written to disk. Returns {target_id: partial} for the
-	targets anything landed in."""
+	ffttest._file_windows, and each target gets _FftGrid.partial_from_windows of them -- the cells they fall in,
+	which the parent folds into that window's grid. Nothing is written to disk. Returns {target_id: partial} for
+	the targets anything landed in."""
 	fft_job, targets = job
 	file_args, key, instrument, mode, sample_rate, pad, n_expected, Df, step, _stream = fft_job
 	# file_args[4] is the FFT pickle path, which this in-memory path never writes.
 	curr_path, next_path, file_time, next_file_time = file_args[:4]
 	prev_path, prev_file_time = file_args[5:7] if len(file_args) >= 7 else (None, None)
-	spectra = _compute_file_ffts(curr_path, next_path, key, instrument, mode, sample_rate, pad, n_expected, Df,
-	                             file_time, next_file_time, step, prev_path=prev_path, prev_file_time=prev_file_time)
+	spectra = _file_windows(curr_path, next_path, key, instrument, mode, sample_rate, pad, n_expected, Df,
+	                        file_time, next_file_time, step, prev_path=prev_path, prev_file_time=prev_file_time)
 	partials = {}
 	for target_id, (target_key, target_pad, start, end, binning, target_step) in targets:
 		bins, n_chan = ShortIntervalPlotter._analytic_log_bins(target_pad, binning.lpf_lim, binning.num_bins)
 		target_partial = _FftGrid(target_key, target_pad, start, end, binning, target_step,
-		                          bins, n_chan).partial(spectra)
+		                          bins, n_chan).partial_from_windows(spectra)
 		if target_partial is not None:
 			partials[target_id] = target_partial
 	return partials

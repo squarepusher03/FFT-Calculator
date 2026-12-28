@@ -87,21 +87,43 @@ def test_event_folder_name():
 	assert name == '2021-02-23-21H-24M-55.05S_2021-02-23-21H-53M-00.99S'
 
 
-def test_top_folder_whole_days_names_first_and_last_included_day():
-	rng = ee.resolve_range(D23, None, D24, None)
-	assert ee.top_folder_name(rng, ('B', 'E'), 3000, False) == f'2021-02-23_2021-02-24_BE_{SETTINGS}_lpf3000Hz'
-	assert ee.top_folder_name(rng, ('E', 'B'), 3000, True) == f'2021-02-23_2021-02-24_BE_{SETTINGS}_lpf3000Hz_fce'
+def _ev(probe, start, end, field='B'):
+	return ee.Event(probe, field, start, end, False, False)
 
 
-def test_top_folder_with_a_time_names_both_ends_with_the_stored_end():
-	rng = ee.resolve_range(D23, time(10), D24, None)
-	assert ee.top_folder_name(rng, ('B',), 4096, False) == \
+def test_top_folder_spans_the_earliest_event_start_to_the_latest_event_end():
+	# Graham, 2026-12-28: the folder's interval is the selected events', not the range Find searched
+	events = [_ev(2, datetime(2021, 2, 23, 22, 0), datetime(2021, 2, 23, 22, 30)),
+	          _ev(1, datetime(2021, 2, 23, 21, 24, 55, 50_869), datetime(2021, 2, 23, 21, 53, 0, 995_586)),
+	          _ev(1, datetime(2021, 2, 23, 22, 10), datetime(2021, 2, 23, 23, 10, 2, 400_000), 'E')]
+	span = ee.events_span(events)
+	assert span == (datetime(2021, 2, 23, 21, 24, 55, 50_869), datetime(2021, 2, 23, 23, 10, 2, 400_000))
+	assert ee.top_folder_name(span, ('B', 'E'), 3000, False) == \
+		f'2021-02-23-21H-24M-55.05S_2021-02-23-23H-10M-02.40S_BE_{SETTINGS}_lpf3000Hz'
+	assert ee.top_folder_name(span, ('E', 'B'), 3000, True) == \
+		f'2021-02-23-21H-24M-55.05S_2021-02-23-23H-10M-02.40S_BE_{SETTINGS}_lpf3000Hz_fce'
+
+
+def test_top_folder_of_one_event_spans_that_event():
+	event = _ev(1, datetime(2021, 2, 23, 10, 0), datetime(2021, 2, 25, 0, 0))
+	assert ee.top_folder_name(ee.events_span([event]), ('B',), 4096, False) == \
 		f'2021-02-23-10H-00M-00.00S_2021-02-25-00H-00M-00.00S_B_{SETTINGS}_lpf4096Hz'
 
 
-def test_top_folder_typed_end_midnight_names_last_included_day():
-	rng = ee.resolve_range(D23, None, D24, time(0))
-	assert ee.top_folder_name(rng, ('E',), 3000, False) == f'2021-02-23_2021-02-23_E_{SETTINGS}_lpf3000Hz'
+def test_the_span_needs_an_event():
+	with pytest.raises(ValueError):
+		ee.events_span([])
+
+
+def test_top_dir_follows_the_events_not_the_range(tmp_path):
+	rng = ee.resolve_range(D23, None, D24, None)
+	event = _ev(1, datetime(2021, 2, 23, 21, 24, 55, 50_869), datetime(2021, 2, 23, 21, 53, 0, 995_586))
+	settings = ee.ExportSettings(root=str(tmp_path), rng=rng, fields=('B',), lpf_hz=3000, fce=False,
+	                             span=ee.events_span([event]))
+	assert os.path.basename(settings.top_dir) == \
+		f'2021-02-23-21H-24M-55.05S_2021-02-23-21H-53M-00.99S_B_{SETTINGS}_lpf3000Hz'
+	with pytest.raises(ValueError, match='span'):
+		ee.ExportSettings(root=str(tmp_path), rng=rng, fields=('B',), lpf_hz=3000, fce=False).top_dir
 
 
 def test_fields_suffix_needs_a_field():

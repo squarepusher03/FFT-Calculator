@@ -21,6 +21,7 @@ apptestmark = apptest.mark.window
 def window(qapp, settings, monkeypatch, out_dir):
 	import event_window as ew
 	dialogs = W.Dialogs(monkeypatch, folder=out_dir)
+	settings.update('output', {'folder': out_dir})          # Run writes here: the Settings tab's output folder
 	w = ew.EventWindow()
 	w.dialogs = dialogs
 	w.show()
@@ -106,11 +107,12 @@ def test_changing_the_request_clears_the_list(window, standard):
 
 
 def test_run_writes_the_request_folder(window, standard, out_dir):
-	day, rng = standard
+	day, _rng = standard
 	W.ask(window, day)
 	W.find(window)
-	W.run(window)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B', 'E'), window.lpf.value(), window._fce_on()))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B', 'E'), window.lpf.value(),
+	                                               window._fce_on()))
 	files = X.files_under(top)
 	assert len([f for f in files if f.endswith('ffts.csv')]) == 6
 	assert len([f for f in files if f.endswith('graph.png')]) == 6
@@ -126,11 +128,11 @@ def test_run_output_equals_the_backend(window, standard, out_dir):
 	W.ask(window, day)
 	W.find(window)
 	window.graph_box.setChecked(False)
-	W.run(window)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B', 'E'), window.lpf.value(), False))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B', 'E'), window.lpf.value(), False))
 	events = ee.find_events(rng, ('B', 'E'), (1, 2), **X.QUIET)
-	s = ee.ExportSettings(root=os.path.join(out_dir, 'backend'), rng=rng, fields=('B', 'E'),
-	                      lpf_hz=window.lpf.value(), fce=False, graph=False)
+	s = ee.ExportSettings(root=os.path.join(out_dir, 'backend'), rng=rng, span=ee.events_span(events),
+	                      fields=('B', 'E'), lpf_hz=window.lpf.value(), fce=False, graph=False)
 	X.run(s, events)
 	ours = {os.path.relpath(p, top): open(p, 'rb').read() for p in X.event_csvs(top)}
 	theirs = {os.path.relpath(p, s.top_dir): open(p, 'rb').read() for p in X.event_csvs(s.top_dir)}
@@ -147,9 +149,8 @@ def test_run_output_obeys_parseval(window, day, out_dir):
 	W.find(window)
 	window.lpf.setValue(window.lpf.maximum())
 	window.graph_box.setChecked(False)
-	W.run(window)
-	rng = ee.resolve_range(day.date(), None, day.date(), None)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B',), window.lpf.value(), False))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), False))
 	(csv,) = X.event_csvs(top)
 	power = X.integrated_power(X.read_tall(csv)[1], X.edges(top, 'B'))
 	assert len(power) > 50
@@ -157,22 +158,23 @@ def test_run_output_obeys_parseval(window, day, out_dir):
 
 
 def test_grouped_run_writes_every_probe_over_the_group_window(window, standard, out_dir):
-	day, rng = standard
+	day, _rng = standard
 	W.ask(window, day, fields=('B',))
 	W.find(window)
 	window.group_box.setChecked(True)
-	W.run(window)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B',), window.lpf.value(), window._fce_on()))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), window._fce_on()))
 	names = sorted(os.path.basename(os.path.dirname(p)) for p in X.event_csvs(top))
 	assert len(names) == 4 and names[0] == names[1] and names[2] == names[3], 'one folder name per group, per probe'
 
 
 def test_existing_folder_asks_first(window, standard, out_dir):
-	day, rng = standard
+	day, _rng = standard
 	W.ask(window, day, fields=('B',), probes=(1,))
 	W.find(window)
-	W.run(window)
-	csv = X.event_csvs(os.path.join(out_dir, ee.top_folder_name(rng, ('B',), window.lpf.value(), window._fce_on())))[0]
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), window._fce_on()))
+	csv = X.event_csvs(top)[0]
 	open(csv, 'w').write('mine')
 	window.dialogs.answers = ['No']
 	W.run(window)
@@ -183,17 +185,94 @@ def test_existing_folder_asks_first(window, standard, out_dir):
 	assert open(csv).read() != 'mine'
 
 
-def test_no_save_folder_means_no_run(window, standard, out_dir):
+def test_run_writes_into_the_output_folder_without_asking(window, standard, out_dir, monkeypatch):
+	import event_window as ew
 	day, _rng = standard
-	W.ask(window, day)
+	asked = []
+	monkeypatch.setattr(ew.QFileDialog, 'getExistingDirectory', staticmethod(lambda *a, **k: asked.append(a) or ''))
+	W.ask(window, day, fields=('B',))
 	W.find(window)
-	window.dialogs.folder = ''
+	assert os.path.normcase(window.output_folder.text()) == os.path.normcase(os.path.normpath(out_dir))
+	ran = W.run(window)
+	assert asked == [], 'Run asks for no folder'
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), window._fce_on()))
+	assert X.event_csvs(top)
+	assert os.listdir(out_dir) == [os.path.basename(top)]
+
+
+def test_an_output_folder_that_cannot_be_made_stops_run_before_anything_starts(window, standard, out_dir):
+	day, _rng = standard
+	blocker = os.path.join(out_dir, 'a file')                # a file where the output folder's parent should be
+	open(blocker, 'w').write('not a folder')
+	window._set_output_folder(os.path.join(blocker, 'runs'))
+	W.ask(window, day, fields=('B',))
+	W.find(window)
 	W.run(window)
-	assert os.listdir(out_dir) == []
+	(text,) = window.dialogs.texts('Cannot run')
+	assert 'The output folder cannot be made' in text and os.path.join(blocker, 'runs') in text
+	assert 'Export finished' not in window.dialogs.titles() and not window._busy
+	assert os.listdir(out_dir) == ['a file'], 'nothing written'
+
+
+def test_the_default_output_folder_is_made_at_the_first_run(qapp, settings, monkeypatch, tmp_path, standard):
+	import event_window as ew
+	day, _rng = standard
+	documents = tmp_path / 'Documents'                     # the user's Documents folder, as Windows names it
+	documents.mkdir()
+	monkeypatch.setattr(ew.QStandardPaths, 'writableLocation', staticmethod(lambda kind: str(documents)))
+	default = os.path.join(str(documents), 'FFTCalculator')
+	assert ew.default_output_folder() == default
+	dialogs = W.Dialogs(monkeypatch)
+	w = ew.EventWindow()
+	w.dialogs = dialogs
+	w.show()
+	try:
+		assert w.output_folder.text() == default
+		assert not os.path.exists(default), 'made at the first Run, not before'
+		W.ask(w, day, fields=('B',))
+		W.find(w)
+		ran = W.run(w)
+		top = os.path.join(default, ee.top_folder_name(ee.events_span(ran), ('B',), w.lpf.value(), w._fce_on()))
+		assert X.event_csvs(top)
+	finally:
+		W.wait_idle(w)
+		w.close()
+		w.deleteLater()
+		qapp.processEvents()
+	with open(conftest.CONFIG, encoding='utf-8') as fh:
+		assert json.load(fh)['output'] == {'folder': ''}, 'the default is saved as the default, not as a path'
+
+
+def test_output_box_chooses_resets_and_is_saved(qapp, settings, monkeypatch, tmp_path):
+	import event_window as ew
+	documents = tmp_path / 'Documents'
+	monkeypatch.setattr(ew.QStandardPaths, 'writableLocation', staticmethod(lambda kind: str(documents)))
+	dialogs = W.Dialogs(monkeypatch)
+	w = ew.EventWindow()
+	assert w.output_choose in w._inputs and w.output_default in w._inputs, 'held still while a step runs'
+	chosen = os.path.join(str(tmp_path), 'my runs')
+	os.makedirs(chosen)
+	dialogs.folder = chosen
+	w.output_choose.click()
+	assert w.output_folder.text() == os.path.normpath(chosen)
+	w.close()
+	with open(conftest.CONFIG, encoding='utf-8') as fh:
+		assert json.load(fh)['output'] == {'folder': os.path.normpath(chosen)}
+	again = ew.EventWindow()
+	assert again.output_folder.text() == os.path.normpath(chosen)
+	again.output_default.click()                              # Default: back to Documents\FFTCalculator
+	assert again.output_folder.text() == ew.default_output_folder()
+	again.output_choose.click()                               # the chosen folder once more, then
+	dialogs.folder = ew.default_output_folder()               # the default folder chosen by hand: saved as ''
+	again.output_choose.click()
+	again.close()
+	with open(conftest.CONFIG, encoding='utf-8') as fh:
+		assert json.load(fh)['output'] == {'folder': ''}
+	assert not os.path.exists(ew.default_output_folder()), 'choosing a folder makes nothing'
 
 
 def test_cancel_mid_run_keeps_what_was_finished(window, standard, out_dir, monkeypatch):
-	day, rng = standard
+	day, _rng = standard
 	W.ask(window, day, fields=('B',))
 	W.find(window)
 	window.graph_box.setChecked(False)
@@ -208,8 +287,8 @@ def test_cancel_mid_run_keeps_what_was_finished(window, standard, out_dir, monke
 		return out
 
 	monkeypatch.setattr(ee, 'export_event', export_then_cancel)
-	W.run(window)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B',), window.lpf.value(), False))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), False))
 	assert len(X.event_csvs(top)) == 2
 	(summary,) = window.dialogs.texts('Export finished')
 	assert 'Cancelled: 2 event(s) not written' in summary
@@ -346,9 +425,9 @@ def test_run_with_verification_on(window, day, out_dir, fake):
 	W.find(window)
 	assert window._verify is not None and window._verify.proc is not None
 	proc = window._verify.proc
-	W.run(window)
-	rng = ee.resolve_range(day.date(), None, day.date(), None)
-	top = os.path.join(out_dir, ee.top_folder_name(rng, ('B', 'E'), window.lpf.value(), window._fce_on()))
+	ran = W.run(window)
+	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B', 'E'), window.lpf.value(),
+	                                               window._fce_on()))
 	report = os.path.join(top, post_verify.VERIFY_DIR, post_verify.REPORT)
 	deadline = time.monotonic() + 240
 	while proc.poll() is None and time.monotonic() < deadline:

@@ -76,7 +76,7 @@ def run_day(tag):
 	with_p = tuple(p for p in PROBES if any(cov.get((p, f), 0) for f in FIELDS))
 	events = ee.find_events(rng, FIELDS, with_p, log=log)
 	settings = ee.ExportSettings(root=out, rng=rng, fields=FIELDS, lpf_hz=ee.DEFAULT_LPF_HZ, fce=True, layout='tall',
-	                             scales=None, csv=True, graph=True)
+	                             scales=None, csv=True, graph=True, span=ee.events_span(events))
 	plans = ei.plan_images(events)
 	ee.prepare_export(settings, events, log=log, extra_windows=ei.fft_windows(plans, with_p))
 	for ev in events:

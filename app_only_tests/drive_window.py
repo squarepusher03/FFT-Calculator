@@ -1,7 +1,7 @@
 """The event window as the installed app starts it (event_ui.py's steps: freeze_support, the lock, event_window.main),
 in a process of its own, driven through one scenario. A test runs it and reads the JSON it writes.
 
-    python drive_window.py <scenario> <result.json> [YYYY-MM-DD save_folder]
+    python drive_window.py <scenario> <result.json> [YYYY-MM-DD output_folder]
 
 Scenarios
   launch        the window opens with its log wired; it is closed at once: exit code 0
@@ -27,7 +27,10 @@ if __name__ == '__main__':
 	instance_lock.take_or_exit()
 	from PyQt5.QtCore import QDate, QTimer
 	from PyQt5.QtWidgets import QApplication, QMessageBox
+	import app_config
 	import event_window as ew
+	if folder:
+		app_config.update('output', {'folder': folder})     # the Settings tab's output folder, where Run writes
 
 	result = {'scenario': scenario, 'dialogs': [], 'events': []}
 

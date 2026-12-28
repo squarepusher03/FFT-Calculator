@@ -1956,13 +1956,66 @@ def _adopt_legacy_fft_pickle(fft_pkl, pad, lpf_lim):
 	return True
 
 
+class _WindowLength:
+	"""What every FFT window of n_samples samples shares, built once per length per file rather than once per
+	window (np.hanning alone cost twice the FFT): the Hann window and its mean square (its power loss), the bins
+	kept, their frequencies snapped to the Df grid, and where the one-sided doubling stops."""
+
+	def __init__(self, n_samples, fs, Df, freq_top):
+		self.n_samples = n_samples
+		self.hann = np.hanning(n_samples)
+		self.hann_mean_square = np.mean(self.hann**2)
+		snapped = (np.round(np.fft.rfftfreq(n_samples, d=1/fs) / Df) * Df).astype(int)
+		# Keep the entire one-sided spectrum; the frequency ceiling is applied when rows are binned. The upper
+		# bound is the grid's own top bin, freq_top.
+		self.kept = (snapped >= 0) & (snapped <= freq_top)
+		self.kept_freqs = snapped[self.kept].astype(np.int16)
+		# One-sided correction: double each bin that has a negative-frequency twin. DC never does, and neither
+		# does the Nyquist bin (n/2) of an even-length window. Odd n has no Nyquist bin.
+		n_bins = n_samples // 2 + 1
+		self.twin_end = n_bins - 1 if n_samples % 2 == 0 else n_bins
+
+
+class FileWindows:
+	"""One file's FFT windows (_file_windows), in centre order: centres_ns[i] is window i's centre (int64 ns),
+	lengths[i] its _WindowLength, power[i] its one-sided PSD over lengths[i].kept_freqs, as float32."""
+
+	def __init__(self, centres_ns, lengths, power):
+		self.centres_ns = np.asarray(centres_ns, dtype=np.int64)
+		self.lengths = lengths
+		self.power = power
+
+	def __len__(self):
+		return len(self.power)
+
+	def frame(self):
+		"""The windows as a DataFrame of rows (time, frequency, power): one row per kept frequency bin of each
+		window, time the window centre, frequency snapped to the Df grid (int Hz), power the one-sided PSD."""
+		if not self.power:
+			return pd.DataFrame(columns=['time', 'frequency', 'power'])
+		n_kept = [length.kept_freqs.size for length in self.lengths]
+		return pd.DataFrame({
+			'time':      np.repeat(self.centres_ns.astype('datetime64[ns]'), n_kept),
+			'frequency': np.concatenate([length.kept_freqs for length in self.lengths]),
+			'power':     np.concatenate(self.power),
+		})
+
+
 def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expected, Df, file_time, next_file_time, step=0.05, jitter_factor=None, prev_path=None, prev_file_time=None):
+	"""The FFT windows of _file_windows, whose centers lie in [file_time, next_file_time), as a DataFrame of rows
+	(time, frequency, power): one row per kept frequency bin of each window, time the window centre, frequency
+	snapped to the Df grid (int Hz), power the one-sided PSD."""
+	return _file_windows(curr_path, next_path, key, inst, mode, fs, pad, n_expected, Df, file_time, next_file_time,
+	                     step=step, jitter_factor=jitter_factor, prev_path=prev_path,
+	                     prev_file_time=prev_file_time).frame()
+
+
+def _file_windows(curr_path, next_path, key, inst, mode, fs, pad, n_expected, Df, file_time, next_file_time,
+                  step=0.05, jitter_factor=None, prev_path=None, prev_file_time=None):
 	"""
 	Compute FFT windows whose centers lie in [file_time, next_file_time).
 
-	Returns a DataFrame of rows (time, frequency, power): one row per kept
-	frequency bin of each window, time the window centre, frequency snapped to
-	the Df grid (int Hz), power the one-sided PSD.
+	Returns a FileWindows: each window's centre and its kept one-sided PSD.
 
 	Three files are in play and the middle one owns the centres: curr_path
 	supplies the samples, and prev_path and next_path are opened on demand only
@@ -1999,7 +2052,7 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 	# |field| per sample, once per file (read_burst_signal): from the archive when it holds the file.
 	curr_time_ns, curr_signal = read_burst_signal(curr_path, key, fs=fs)
 	if curr_time_ns.size == 0:
-		return pd.DataFrame(columns=['time', 'frequency', 'power'])
+		return FileWindows([], [], [])
 
 	next_read         = False
 	next_time_ns      = None
@@ -2050,18 +2103,10 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 		if spacings_ns.size:
 			n_full = min(n_expected, int((2 * pad_ns) // spacings_ns.mean()))
 
-	# The whole one-sided grid, DC to Nyquist, with no ceiling applied: this
-	# sizes the row preallocation below, so it has to cover every bin the mask
-	# can possibly keep.
-	freq_grid = (np.round(np.arange(0, (fs / 2) / Df + 1)) * Df).astype(int)
-
-	n_steps      = (end_ns - start_ns) // step_ns + 2
-	max_per_step = len(freq_grid)
-	max_rows     = n_steps * max_per_step
-	time_col  = np.empty(max_rows, dtype='datetime64[ns]')
-	freq_col  = np.empty(max_rows, dtype=np.int16)
-	power_col = np.empty(max_rows, dtype=np.float32)
-	n_rows    = 0
+	# The whole one-sided grid, DC to Nyquist, with no ceiling applied: its top bin bounds the bins kept.
+	freq_top = (np.round(np.arange(0, (fs / 2) / Df + 1)) * Df).astype(int)[-1]
+	by_length = {}                    # n_samples -> _WindowLength
+	centres_ns, lengths, powers = [], [], []
 
 	center_ns = start_ns
 	print(f'Computing FFTs for {file_time}...')
@@ -2073,7 +2118,6 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 		lo  = np.searchsorted(curr_time_ns, fft_start_ns, side='left')
 		hi  = np.searchsorted(curr_time_ns, fft_end_ns,   side='right')
 		n_samples = hi - lo
-		center_dt64 = np.datetime64(center_ns, 'ns')
 
 		if n_samples == 0:
 			center_ns += step_ns
@@ -2133,48 +2177,25 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 
 		if n_samples == hi - lo:  # no concatenation happened, use a direct slice
 			window_signal = curr_signal[lo:hi]
+		length = by_length.get(n_samples)
+		if length is None:
+			length = by_length[n_samples] = _WindowLength(n_samples, fs, Df, freq_top)
 		signal = window_signal - np.mean(window_signal)
 
-		hann = np.hanning(n_samples)
-		hann_mean_square = np.mean(hann**2)  # mean square of the Hann window, its power loss
-
-		signal_fft      = np.fft.rfft(signal * hann)
-		signal_fft_freq = np.fft.rfftfreq(n_samples, d=1/fs)
-		signal_fft_freq = (np.round(signal_fft_freq / Df) * Df).astype(int)
-
+		signal_fft      = np.fft.rfft(signal * length.hann)
 		# One-sided PSD with the Hann window's power loss divided out. With the
 		# doubling below, Parseval holds exactly:
 		#   sum(signal_psd) * fs / n_samples == mean((signal * hann)**2) / u
-		signal_psd     = (np.abs(signal_fft)**2) / (fs * hann_mean_square * n_samples)
-		# One-sided correction: double each bin that has a negative-frequency
-		# twin. DC never does, and neither does the Nyquist bin (n/2) of an
-		# even-length window. Odd n has no Nyquist bin.
-		twin_end = len(signal_psd) - 1 if n_samples % 2 == 0 else len(signal_psd)
-		signal_psd[1:twin_end] = signal_psd[1:twin_end] * 2
+		signal_psd     = (np.abs(signal_fft)**2) / (fs * length.hann_mean_square * n_samples)
+		signal_psd[1:length.twin_end] = signal_psd[1:length.twin_end] * 2
 
-		# Keep the entire one-sided spectrum; the frequency ceiling is applied
-		# when rows are binned. The upper bound is the grid's own top bin so a
-		# snapped frequency can never fall outside the preallocation.
-		mask  = (signal_fft_freq >= 0) & (signal_fft_freq <= freq_grid[-1])
-		kept_freqs = signal_fft_freq[mask]
-		kept_power = signal_psd[mask]
-
-		n_kept = len(kept_freqs)
-		time_col[n_rows:n_rows+n_kept]  = center_dt64
-		freq_col[n_rows:n_rows+n_kept]  = kept_freqs
-		power_col[n_rows:n_rows+n_kept] = kept_power
-		n_rows += n_kept
+		centres_ns.append(center_ns)
+		lengths.append(length)
+		powers.append(signal_psd[length.kept].astype(np.float32))
 
 		center_ns += step_ns
 
-	if n_rows == 0:
-		return pd.DataFrame(columns=['time', 'frequency', 'power'])
-
-	return pd.DataFrame({
-		'time':      time_col[:n_rows].copy(),
-		'frequency': freq_col[:n_rows].copy(),
-		'power':     power_col[:n_rows].copy(),
-	})
+	return FileWindows(centres_ns, lengths, powers)
 
 
 def _compute_and_save_fft(file_args, key, inst, mode, fs, pad, n_expected, Df, step=0.05):

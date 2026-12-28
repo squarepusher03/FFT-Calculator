@@ -15,6 +15,7 @@ files.
 """
 import json
 import os
+import ssl
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,21 @@ CDF_MAGIC = b'\xcd\xf3\x00\x01'
 ATTEMPTS = 4
 RETRY_WAIT_S = 10
 INSTRUMENT = {'B': 'scm', 'E': 'edp'}
+
+
+def _tls_context():
+	"""Trust certifi's certificates as well as the system's. On a fresh Windows the system store lacks the root
+	CDAWeb's chain needs (Windows fetches roots only for its own TLS), so every listing failed."""
+	context = ssl.create_default_context()
+	try:
+		import certifi
+		context.load_verify_locations(certifi.where())
+	except (ImportError, OSError):
+		pass
+	return context
+
+
+TLS = _tls_context()
 
 
 def dataset(probe, field, mode):
@@ -49,7 +65,7 @@ def listing(probe, field, mode, t0, t1, timeout=180):
 	request = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': USER_AGENT})
 	for attempt in range(ATTEMPTS):
 		try:
-			with urllib.request.urlopen(request, timeout=timeout) as response:
+			with urllib.request.urlopen(request, timeout=timeout, context=TLS) as response:
 				body = json.load(response)
 			break
 		except Exception:  # noqa: BLE001 -- retried, then raised
@@ -81,7 +97,7 @@ def _fetch_one(url, dest_path, size):
 	part_path = dest_path + '.part'
 	os.makedirs(os.path.dirname(dest_path), exist_ok=True)
 	request = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
-	with urllib.request.urlopen(request, timeout=600) as response, open(part_path, 'wb') as fh:
+	with urllib.request.urlopen(request, timeout=600, context=TLS) as response, open(part_path, 'wb') as fh:
 		while True:
 			chunk = response.read(1 << 20)
 			if not chunk:

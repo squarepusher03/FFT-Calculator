@@ -30,7 +30,8 @@ def _day_of(day, field, segment, seconds=6.0):
 
 def _rows(out_dir, rng, ev, field, lpf_hz):
 	"""Each row's spectrum (rows, channels) and the bin edges."""
-	s = ee.ExportSettings(root=out_dir, rng=rng, fields=(field,), lpf_hz=lpf_hz, fce=False, graph=False)
+	s = ee.ExportSettings(root=out_dir, rng=rng, fields=(field,), lpf_hz=lpf_hz, fce=False, graph=False,
+	                      span=ee.events_span([ev]))
 	outcomes, _ = X.run(s, [ev], images=False)
 	assert outcomes[ev] == ee.WRITTEN, outcomes[ev]
 	(csv,) = X.event_csvs(s.top_dir)
@@ -78,7 +79,8 @@ def test_power_scales_as_the_square_of_the_amplitude(day, out_dir):
 	rng = ee.resolve_range(day.date(), None, day.date(), None)
 	events = ee.find_events(rng, ('B',), (1,), **X.QUIET)
 	assert len(events) == 3
-	s = ee.ExportSettings(root=out_dir, rng=rng, fields=('B',), lpf_hz=4096, fce=False, graph=False)
+	s = ee.ExportSettings(root=out_dir, rng=rng, fields=('B',), lpf_hz=4096, fce=False, graph=False,
+	                      span=ee.events_span(events))
 	X.run(s, events, images=False)
 	for csv in X.event_csvs(s.top_dir):
 		powers.append(_power(X.read_tall(csv)[1], X.edges(s.top_dir, 'B')).mean())

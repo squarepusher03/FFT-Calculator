@@ -15,7 +15,7 @@ import threading
 import traceback
 
 from PyQt5.QtCore import (QDate, QDateTime, QItemSelection, QItemSelectionModel, QObject,
-                          QSize, QThread, QTimer, QUrl, Qt, pyqtSignal)
+                          QSize, QStandardPaths, QThread, QTimer, QUrl, Qt, pyqtSignal)
 from PyQt5.QtGui import QBrush, QColor, QDesktopServices, QFont, QTextCursor, QValidator
 from PyQt5.QtWidgets import (
 	QAbstractItemView, QApplication, QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFileDialog,
@@ -32,6 +32,16 @@ import event_export as ee
 import event_images
 import ffttest
 from download_progress import download_with_progress, source_names
+
+OUTPUT_FOLDER_NAME = 'FFTCalculator'
+
+
+def default_output_folder():
+	"""Where Run writes each request's folder unless the Settings tab names another: FFTCalculator in the user's
+	Documents folder, wherever Windows keeps it (it can be moved, into OneDrive for one). Made at the first Run."""
+	documents = (QStandardPaths.writableLocation(QStandardPaths.DocumentsLocation)
+	             or os.path.join(os.path.expanduser('~'), 'Documents'))
+	return os.path.join(os.path.normpath(documents), OUTPUT_FOLDER_NAME)
 
 # One colour per spacecraft, as (text, row tint). The mission's own scheme paints
 # MMS1 black, but a black-on-grey row reads as chrome -- a heading, a disabled
@@ -169,7 +179,6 @@ class EventWindow(QMainWindow):
 		self._quitting = False      # the window was closed while busy: it closes itself once the step has stopped
 		self._archive_scan = None   # preproc_archive.BackgroundScan, started by main() at launch
 		self._lpf_step = int(round(1 / (2 * ee.PAD)))       # Hz: one FFT bin
-		self._last_root = ''        # the folder Run last saved into, where its picker opens next
 		self._last_top = ''         # the request folder Run last wrote, which the output explorer opens
 		self._verify = None         # post_verify.Session: started at Find events, fed by Run
 
@@ -188,6 +197,7 @@ class EventWindow(QMainWindow):
 		events_layout.addLayout(self._build_run_row())
 		settings_layout = QVBoxLayout(settings_tab)
 		settings_layout.addWidget(self._build_settings_box())
+		settings_layout.addWidget(self._build_output_box())
 		settings_layout.addWidget(self._build_archive_box())
 		settings_layout.addWidget(self._build_verify_box())
 		settings_layout.addWidget(self._build_download_box())
@@ -220,7 +230,8 @@ class EventWindow(QMainWindow):
 		                self.select_all_btn, self.clear_sel_btn,
 		                *(edit for pair in self.power_edits.values() for edit in pair),
 		                *self.archive_boxes.values(), self.verify_enabled, self.verify_cap,
-		                self.download_source, self.download_concurrent, self.log_enabled, self.log_choose]
+		                self.download_source, self.download_concurrent, self.output_choose, self.output_default,
+		                self.log_enabled, self.log_choose]
 		self._load_settings()       # the settings it had when it last closed, where they still fit
 		self._refresh_state()
 
@@ -449,6 +460,43 @@ class EventWindow(QMainWindow):
 		grid.setColumnStretch(2, 1)
 		return box
 
+	def _build_output_box(self):
+		"""Where Run writes: each request gets its own folder in this one. FFTCalculator in the user's Documents
+		folder unless another is chosen; saved on close."""
+		box = QGroupBox('Output')
+		grid = QGridLayout(box)
+		self.output_folder = QLineEdit()
+		self.output_folder.setReadOnly(True)
+		self.output_folder.setToolTip('Run writes each request into a folder of its own in here.')
+		self.output_choose = QPushButton('Choose...')
+		self.output_default = QPushButton('Default')
+		self.output_default.setToolTip(f'Back to {OUTPUT_FOLDER_NAME} in your Documents folder.')
+		self._output_folder = ''      # '' = default_output_folder()
+		self.output_choose.clicked.connect(self._choose_output_folder)
+		self.output_default.clicked.connect(lambda: self._set_output_folder(''))
+		grid.addWidget(QLabel('Folder'), 0, 0)
+		grid.addWidget(self.output_folder, 0, 1)
+		grid.addWidget(self.output_choose, 0, 2)
+		grid.addWidget(self.output_default, 0, 3)
+		grid.setColumnStretch(1, 1)
+		return box
+
+	def _output_root(self):
+		"""The folder Run writes into, as the Settings tab has it now."""
+		return app_config.native_path(self._output_folder) if self._output_folder else default_output_folder()
+
+	def _set_output_folder(self, folder):
+		self._output_folder = folder
+		self.output_folder.setText(os.path.normpath(self._output_root()))
+
+	def _choose_output_folder(self):
+		root = self._output_root()
+		start_dir = root if os.path.isdir(root) else os.path.dirname(root)
+		path = QFileDialog.getExistingDirectory(self, 'Choose where Run writes', start_dir)
+		if path:
+			is_default = os.path.normcase(os.path.abspath(path)) == os.path.normcase(default_output_folder())
+			self._set_output_folder('' if is_default else os.path.normpath(path))
+
 	def _build_log_box(self):
 		"""The log (app_log), one file a day: off by default; its folder, logs in the program's folder unless another is
 		chosen. A change takes effect at once and is saved on close."""
@@ -500,6 +548,7 @@ class EventWindow(QMainWindow):
 		self.verify_enabled.setChecked(bool(verify_settings.get('enabled')))
 		self.verify_cap.setValue(int(round(float(verify_settings.get('max_staged_gb', 20)))))
 		self.verify_cap.setEnabled(self.verify_enabled.isChecked())
+		self._set_output_folder(str((cfg.get('output') or {}).get('folder') or ''))
 		log_settings = cfg.get('log') or {}
 		self._log_folder = str(log_settings.get('folder') or '')
 		self.log_enabled.setChecked(bool(log_settings.get('enabled')))
@@ -511,6 +560,7 @@ class EventWindow(QMainWindow):
 		                     'concurrent': self.download_concurrent.value()},
 		        'post_verify': {'enabled': self.verify_enabled.isChecked(),
 		                        'max_staged_gb': self.verify_cap.value()},
+		        'output': {'folder': self._output_folder},
 		        'log': {'enabled': self.log_enabled.isChecked(), 'folder': self._log_folder}}
 
 	def _build_events_area(self):
@@ -602,7 +652,9 @@ class EventWindow(QMainWindow):
 		return row
 
 	def _open_explorer(self):
-		folder = self._last_top if self._last_top and os.path.isdir(self._last_top) else self._last_root
+		root = self._output_root()
+		folder = (self._last_top if self._last_top and os.path.isdir(self._last_top)
+		          else root if os.path.isdir(root) else '')
 		args = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'output_explorer.py')]
 		subprocess.Popen(args + ([folder] if folder else []), cwd=os.path.dirname(os.path.abspath(__file__)))
 
@@ -721,11 +773,12 @@ class EventWindow(QMainWindow):
 		if not (self.csv_box.isChecked() or graphs_on):
 			problems.append('Tick CSV and/or Graphs.')
 
-		# Run asks for the save folder itself, so the request folder's name is
-		# previewed on the button instead of in a path box.
-		if rng is not None and fields:
-			folder_name = ee.top_folder_name(rng, fields, self.lpf.value(), self._fce_on())
-			self.run_btn.setToolTip(f'Asks where to save, then writes the request folder {folder_name}')
+		# The request folder is named after the selected events, so its name is previewed on the button.
+		selected_events = self._selected_events() if fields else []
+		if selected_events:
+			folder_name = ee.top_folder_name(ee.events_span(selected_events), fields, self.lpf.value(), self._fce_on())
+			root = os.path.normpath(self._output_root())
+			self.run_btn.setToolTip(f'Writes the request folder {folder_name} into {root}')
 		else:
 			self.run_btn.setToolTip('')
 
@@ -1080,15 +1133,6 @@ class EventWindow(QMainWindow):
 
 	# ------------------------------------------------------------------ run
 
-	def _choose_root(self):
-		"""Ask where the request folder goes. '' when the picker is cancelled."""
-		start_dir = self._last_root or os.path.expanduser('~')
-		path = QFileDialog.getExistingDirectory(self, 'Choose where the request folder goes', start_dir)
-		if not path:
-			return ''
-		self._last_root = os.path.normpath(path)
-		return self._last_root
-
 	def _run_clicked(self):
 		events = self._selected_events()
 		rng, err = self._range()
@@ -1099,11 +1143,9 @@ class EventWindow(QMainWindow):
 		if scale_err and graphs:
 			QMessageBox.warning(self, 'Cannot run', scale_err)
 			return
-		root = self._choose_root()
-		if not root:
-			print('Run cancelled: no save folder chosen.')
-			return
-		settings = ee.ExportSettings(root=root, rng=rng, fields=self._fields(),
+		# Run writes into the Settings tab's output folder, made below the first time.
+		root = self._output_root()
+		settings = ee.ExportSettings(root=root, rng=rng, span=ee.events_span(events), fields=self._fields(),
 		                             lpf_hz=self.lpf.value(), fce=self._fce_on(),
 		                             layout='tall' if self.tall.isChecked() else 'wide',
 		                             scales=scales if graphs else None,
@@ -1112,6 +1154,12 @@ class EventWindow(QMainWindow):
 			settings.validate()
 		except ValueError as exc:
 			QMessageBox.warning(self, 'Cannot run', str(exc))
+			return
+		try:
+			os.makedirs(root, exist_ok=True)
+		except OSError as exc:
+			QMessageBox.warning(self, 'Cannot run', f'The output folder cannot be made:\n\n{root}\n\n{exc}\n\n'
+			                    'Choose another on the Settings tab (Output).')
 			return
 		if os.path.isdir(settings.top_dir):
 			answer = QMessageBox.question(
@@ -1132,7 +1180,6 @@ class EventWindow(QMainWindow):
 		# Every requested probe gets a row in every event image, minus any left out.
 		probes = tuple(probe for probe in self._probes() if probe not in self._excluded_probes())
 		plans = event_images.plan_images(events) if settings.graph else []      # event images are graphs too
-		n_steps = n_events + len(plans)
 		verify = None
 		if settings.csv:
 			# The verifier Find events started, if it is for this request; otherwise a new one.
@@ -1150,46 +1197,26 @@ class EventWindow(QMainWindow):
 				with ffttest.fft_scratch_scope(ee.PICKLE_ROOT):
 					return run(task)
 			finally:
-				ee.forget_prepared()           # the binned spectra belong to this Run only
 				if verify is not None:
 					verify.finish(cancelled=cancel.is_set())
 
-		discarded = []
-
 		def run(task):
 			task.progress.emit(0, 0, 'Computing FFTs ...')
-			# The FFT workers bin the spectra themselves, so nothing is written to disk. Cancel or quit stops
-			# this once the workers finish the files they hold.
-			prepared = ee.prepare_export(
-				settings, events, extra_windows=event_images.fft_windows(plans, probes), cancelled=cancel.is_set,
-				progress=lambda n_done, n_files: task.progress.emit(
-					n_done, n_files, f'Computing FFTs: {n_done} of {n_files} file(s) ...'))
-			outcomes = {}
-			for i, event in enumerate(events):
-				if cancel.is_set():
-					break
-				task.progress.emit(i, n_steps, f'Writing event {i + 1} of {n_events} ...')
-				outcome = ee.export_event(settings, event, binned=prepared, cancelled=cancel.is_set)
-				if outcome == ee.DISCARDED:      # cancelled while being written: deleted, so not counted as done
-					discarded.append(event)
-					break
-				outcomes[event] = outcome
-				if verify is not None:
-					verify.event_done(i, outcomes[event])
-			images = []
-			for j, plan in enumerate(plans):
-				if cancel.is_set():
-					break
-				task.progress.emit(n_events + j, n_steps, f'Drawing event image {j + 1} of {len(plans)} ...')
-				images.extend(event_images.write_event_images(settings, [plan], probes, cancelled=cancel.is_set,
-				                                              binned=prepared))
-			task.progress.emit(len(outcomes) + len(images), n_steps, '')
-			return outcomes, images
+
+			def progress(files_done, n_files, n_written, n_artifacts):
+				task.progress.emit(files_done, n_files, f'Computing FFTs: {files_done} of {n_files} file(s); '
+				                                        f'{n_written} of {n_artifacts} event(s) and image(s) written ...')
+
+			# Each event and event image is written as soon as its FFTs are complete, and its spectra are dropped
+			# then. Cancel or quit stops the Run once the workers finish the files they hold; what is written stays.
+			return ee.run_export(settings, events, plans=plans, probes=probes, cancelled=cancel.is_set,
+			                     progress=progress, event_done=verify.event_done if verify is not None else None)
 
 		print(f'--- Run: {n_events} event(s), {len(plans)} event image(s) -> {settings.top_dir}')
 		self._start('Exporting ...', work,
-		            lambda result: self._export_done(settings, events, *result, n_plans=len(plans),
-		                                             discarded=len(discarded)),
+		            lambda result: self._export_done(
+			            settings, events, result.outcomes, result.images, n_plans=len(plans),
+			            discarded=sum(isinstance(item, ee.Event) for item in result.discarded)),
 		            always_continue=True)
 
 	def _export_done(self, settings, events, outcomes, images=(), n_plans=0, discarded=0):
@@ -1243,7 +1270,6 @@ class EventWindow(QMainWindow):
 			          for field, (min_edit, max_edit) in self.power_edits.items()},
 			'group': self.group_box.isChecked(),
 			'include': {str(probe): checkbox.isChecked() for probe, checkbox in self.include_boxes.items()},
-			'save_folder': self._last_root,
 		}
 
 	def _apply_settings(self, saved):
@@ -1283,8 +1309,6 @@ class EventWindow(QMainWindow):
 					max_edit.setText(pair[1])
 		if isinstance(saved.get('group'), bool):
 			self.group_box.setChecked(saved['group'])
-		if isinstance(saved.get('save_folder'), str):
-			self._last_root = saved['save_folder']
 
 	def _load_settings(self):
 		cfg = app_config.load()

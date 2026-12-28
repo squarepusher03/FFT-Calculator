@@ -124,7 +124,7 @@ The signals are tones and noise of known size, so results can be checked against
 | `test_images.py` | event-image planning and drawing, the No-data row |
 | `test_archive.py` | archived output byte-identical to CDF output, delete or keep CDFs, a damaged row caught and dropped |
 | `test_verifier.py` | the independent verifier: all CSVs match; a doubled cell found, with evidence kept; as its own process; abandon |
-| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, folder-exists question, cancel, input checks, settings saved and restored, the Log box (off by default, applied at once, saved), verification on |
+| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, Run into the Settings tab's output folder without asking (its default, Documents\FFTCalculator, made at the first Run; the Output box chooses, resets and is saved), folder-exists question, cancel, input checks, settings saved and restored, the Log box (off by default, applied at once, saved), verification on |
 | `test_window_process.py` | the window as its own process: launch, a whole Run, quit while busy (waits then closes, rc 0), force quit (rc 1); no process of it left behind |
 | `test_explorer.py` | the output explorer: states from report.json, differing-files pane, read-only |
 | `test_launcher.py` | `event_ui.py` imports nothing heavy; the Windows lock: one program at a time, children share it, a killed holder leaves nothing, the real app refuses to start (exit 3) while another program holds it |

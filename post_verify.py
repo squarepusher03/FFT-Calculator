@@ -50,6 +50,17 @@ PROJECT = os.path.dirname(os.path.abspath(__file__))
 VERIFY_DIR = 'verification'
 REPORT = 'report.json'
 DIFFERING = 'differing'
+
+
+def evidence_folder(key):
+	"""A differing event's folder under differing/: probe, field and the event's start in digits
+	(MMS1_B_20180403120000.50), short so the kept CDFs' paths stay under Windows' 260 characters."""
+	parts = key.split('/')
+	if len(parts) == 3:
+		digits = ''.join(ch for ch in parts[2].split('_')[0] if ch.isdigit() or ch == '.')
+		if digits:
+			return f'{parts[0]}_{parts[1]}_{digits}'
+	return key.replace('/', '_').replace(':', '-')      # a Windows file name cannot hold ':' (an event tag has one)
 JOBS_DIR = '_post_verify'
 POLL_S = 0.5
 EVENT_TIME = '%Y-%m-%dT%H:%M:%S.%f'
@@ -177,8 +188,8 @@ class Session:
 		return not self.used and self.key == (rng.start, rng.end, tuple(fields), tuple(probes))
 
 	def begin_run(self, top_dir, lpf_hz, events):
-		"""The Run's request folder and its events, in the order it writes them; event_done(i, ...) indexes this
-		list."""
+		"""The Run's request folder and its events; event_done(i, ...) indexes this list, in whatever order the Run
+		finishes them."""
 		self.used = True
 		self.top_dir = top_dir
 		write_json(os.path.join(self.job_dir, 'run.json'), {
@@ -239,6 +250,7 @@ class Verifier:
 		self.staged = set()                # staged paths on disk
 		self.keep = set()                  # staged paths kept as evidence of a differing event
 		self.pending_keep = []             # (staged path, where it is kept), moved once no later day needs it
+		self.evidence_names = {}           # event key -> its folder name under differing/, one name per key
 		self.processed = set()             # days checked or passed over
 		self.events_status = {}
 		self.conflicts = []
@@ -571,8 +583,14 @@ class Verifier:
 		              == os.path.splitdrive(os.path.abspath(self.stage))[0].lower())
 		entries = []
 		for key, result in differing.items():
-			# one flat folder per event key; a Windows file name cannot hold ':' (an event tag has one)
-			event_dir = os.path.join(self.verify_dir, DIFFERING, key.replace('/', '_').replace(':', '-'))
+			# one flat folder per event key
+			if key not in self.evidence_names:
+				name, taken, n = evidence_folder(key), set(self.evidence_names.values()), 2
+				unique = name
+				while unique in taken:
+					unique, n = f'{name}_{n}', n + 1
+				self.evidence_names[key] = unique
+			event_dir = os.path.join(self.verify_dir, DIFFERING, self.evidence_names[key])
 			os.makedirs(event_dir, exist_ok=True)
 			if result.get('csv') and os.path.exists(result['csv']):
 				shutil.copy2(result['csv'], os.path.join(event_dir, 'app.csv'))

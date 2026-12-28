@@ -90,7 +90,7 @@ def run_day(out, tag, report):
 	day_out = os.path.join(out, 'run', tag)
 	os.makedirs(day_out, exist_ok=True)
 	settings = ee.ExportSettings(root=day_out, rng=rng, fields=FIELDS, lpf_hz=ee.DEFAULT_LPF_HZ, fce=True,
-	                             layout='tall', scales=None, csv=True, graph=True)
+	                             layout='tall', scales=None, csv=True, graph=True, span=ee.events_span(events))
 	plans = ei.plan_images(events)
 	t = time.monotonic()
 	ee.prepare_export(settings, events, log=log, extra_windows=ei.fft_windows(plans, with_p))

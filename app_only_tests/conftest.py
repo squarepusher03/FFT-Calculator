@@ -218,7 +218,7 @@ def settings():
 
 @apptest.fixture
 def out_dir(tmp_path):
-	"""A fresh folder to save a request into (Run's save folder)."""
+	"""A fresh folder Run writes requests into (the Settings tab's output folder)."""
 	assert not _under(str(tmp_path), INSTALL)
 	return str(tmp_path)
 

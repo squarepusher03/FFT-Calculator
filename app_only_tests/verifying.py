@@ -28,7 +28,8 @@ def run_with_verifier(rng, out_dir, spawn=False, tamper=None, timeout=240):
 	if not spawn:
 		worker = threading.Thread(target=post_verify.Verifier(session.job_dir).run_safely, daemon=True)
 		worker.start()
-	s = ee.ExportSettings(root=out_dir, rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=True, graph=False)
+	s = ee.ExportSettings(root=out_dir, rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=True, graph=False,
+	                      span=ee.events_span(events))
 	session.begin_run(s.top_dir, s.lpf_hz, events)
 	outcomes, _ = X.run(s, events)
 	if tamper:

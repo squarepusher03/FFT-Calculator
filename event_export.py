@@ -26,7 +26,9 @@ Composed from pieces the pipeline already has, not re-derived:
     A good run of fewer than ffttest.MIN_GOOD_RUN_SAMPLES samples is no part
     of an event, as in the manifests.
   * FFTs are planned as ffttest.prewarm plans them (one job per file) and
-    binned in the pool workers (prepare_export), so no FFT pickle is written.
+    binned in the pool workers, so no FFT pickle is written. run_export (the
+    window's Run) writes each event and event image the moment its FFTs are
+    complete and then drops them; prepare_export computes them all first.
     Binning, panel drawing and CSV shaping are the pieces plot_good_chunks
     uses (short_interval._FftGrid, ShortIntervalPlotter._draw_onto,
     fft_excel_export._probe_dataframe), assembled here for one probe and one
@@ -37,6 +39,7 @@ Composed from pieces the pipeline already has, not re-derived:
 All times are UTC: MMS Epoch is TT2000, converted to UTC by cdf_file the same
 way pycdf converts it.
 """
+import csv
 import os
 import re
 import threading
@@ -219,7 +222,7 @@ class RequestRange:
 
 	A blank end time stores 00:00:00 of the day AFTER the chosen end date, so
 	the chosen date is included in full: Feb 23 -> Feb 24 stores an end of
-	Feb 25 00:00:00, and its folder still reads 2021-02-23_2021-02-24.
+	Feb 25 00:00:00.
 	"""
 	start: datetime
 	end: datetime
@@ -275,21 +278,22 @@ def fields_suffix(fields):
 	return suffix
 
 
-def top_folder_name(rng, fields, lpf_hz, fce, pad=PAD, num_bins=NUM_BINS):
-	"""Folder for one request.
+def events_span(events):
+	"""(earliest start, latest end) of the events: the span a request folder is named after."""
+	if not events:
+		raise ValueError('A request folder is named after its events: there are none.')
+	return min(event.start for event in events), max(event.end for event in events)
 
-	Whole-day ranges are named by date only -- first and last day INCLUDED
-	(the stored end is 00:00:00 of the day after the last one):
-	2021-02-23_2021-02-24_BE_pad0.25s_bins25_lpf3000Hz. If either end carries
-	a time, both ends are full timestamps and the second is the stored end:
-	2021-02-23-10H-00M-00.00S_2021-02-25-00H-00M-00.00S_B_....
+
+def top_folder_name(span, fields, lpf_hz, fce, pad=PAD, num_bins=NUM_BINS):
+	"""Folder for one request, named after the events it holds: span is
+	events_span(events), the earliest selected event's start and the latest
+	one's end (Graham, 2026-12-28), whatever range Find events searched:
+	2021-02-23-21H-24M-55.05S_2021-02-23-23H-10M-02.40S_BE_pad0.25s_bins25_lpf3000Hz.
 	Settings that hold for every event and probe follow; _fce is last.
 	"""
-	if rng.whole_days:
-		span = f'{rng.start:%Y-%m-%d}_{rng.last_day:%Y-%m-%d}'
-	else:
-		span = f'{name_ts(rng.start)}_{name_ts(rng.end)}'
-	name = f'{span}_{fields_suffix(fields)}_pad{pad:g}s_bins{num_bins}_lpf{int(lpf_hz)}Hz'
+	start, end = span
+	name = f'{name_ts(start)}_{name_ts(end)}_{fields_suffix(fields)}_pad{pad:g}s_bins{num_bins}_lpf{int(lpf_hz)}Hz'
 	return f'{name}_fce' if fce else name
 
 
@@ -666,10 +670,15 @@ class ExportSettings:
 	# one. They choose files only: a file's content is the same either way.
 	csv: bool = True
 	graph: bool = True
+	# (earliest start, latest end) of the events being written, events_span(events): what top_dir is named after.
+	span: Optional[Tuple[datetime, datetime]] = None
 
 	@property
 	def top_dir(self):
-		return os.path.join(self.root, top_folder_name(self.rng, self.fields, self.lpf_hz, self.fce))
+		if self.span is None:
+			raise ValueError('ExportSettings.span is not set: the request folder is named after the events it holds '
+			                 '(span=events_span(events))')
+		return os.path.join(self.root, top_folder_name(self.span, self.fields, self.lpf_hz, self.fce))
 
 	def scale_for(self, field):
 		"""The colour scale for one field: the caller's, or that field's default."""
@@ -693,6 +702,49 @@ class ExportSettings:
 def event_dir(top_dir, ev):
 	"""<top_dir>/MMS<probe>/<field>/<event folder>."""
 	return os.path.join(top_dir, f'MMS{ev.probe}', ev.field, event_folder_name(ev.start, ev.end))
+
+
+def _csv_cells(values, is_float):
+	"""One row's or column's cells as DataFrame.to_csv(float_format='%.6e') hands them to csv.writer: a float column's
+	value through '%.6e', any other column's value as it is (csv.writer str()s it), and '' for a missing value."""
+	if is_float:
+		return ['' if value != value else '%.6e' % value for value in values]
+	return ['' if pd.isna(value) else value for value in values]
+
+
+def _write_csv(df, path, index):
+	"""df.to_csv(path, float_format='%.6e', index=index), the same bytes, written without pandas' formatter, which
+	formats one value at a time through several calls and was half of export_event's time (2026-12-28).
+
+	The cells go to csv.writer with pandas' own settings (delimiter ',', QUOTE_MINIMAL, the line ending os.linesep,
+	UTF-8), so quoting and line endings are the csv module's, as they are under pandas. Only the formatting is done
+	here: '%.6e' for a float column (float_format does not reach floats held in an object column), the value itself
+	for an object or integer column, '' for a missing value. Any other frame -- a MultiIndex, a column label that is
+	not a str, a datetime, category or other column type -- is written by pandas."""
+	kinds = [dtype.kind for dtype in df.dtypes]
+	simple = (not isinstance(df.columns, pd.MultiIndex) and not isinstance(df.index, pd.MultiIndex)
+	          and all(isinstance(label, str) for label in df.columns)
+	          and all(kind in 'fiO' for kind in kinds)
+	          and (not index or df.index.dtype.kind in 'iO'))
+	if not simple:
+		df.to_csv(path, float_format='%.6e', index=index)
+		return
+	header = list(df.columns)
+	if all(kind == 'f' for kind in kinds):
+		row_cells = [_csv_cells(row, True) for row in df.to_numpy().tolist()]   # plain Python floats
+	else:
+		is_float = [kind == 'f' for kind in kinds]
+		columns = [_csv_cells(df.iloc[:, i].tolist(), is_float[i]) for i in range(df.shape[1])]
+		row_cells = [list(row) for row in zip(*columns)]
+	if index:
+		header = ['' if df.index.name is None else df.index.name] + header
+		labels = _csv_cells(df.index.tolist(), False)
+		row_cells = [[label] + cells for label, cells in zip(labels, row_cells)]
+	with open(path, 'w', encoding='utf-8', newline='') as handle:
+		writer = csv.writer(handle, lineterminator=os.linesep, delimiter=',', quotechar='"',
+		                    quoting=csv.QUOTE_MINIMAL, doublequote=True)
+		writer.writerow(header)
+		writer.writerows(row_cells)
 
 
 def write_event_csv(path, start, time_bins, mean_g, field, n_chan, layout):
@@ -720,7 +772,7 @@ def write_event_csv(path, start, time_bins, mean_g, field, n_chan, layout):
 		if len(df) - 2 != len(labels):             # trailing max_power / min_power rows
 			raise RuntimeError('CSV time rows do not match the grid -- _probe_dataframe changed shape')
 		df.iloc[:len(labels), df.columns.get_loc('time_utc')] = labels
-	df.to_csv(path, float_format='%.6e', index=(layout == 'wide'))
+	_write_csv(df, path, index=(layout == 'wide'))
 	return path
 
 
@@ -759,8 +811,8 @@ def draw_event_png(path, plotter, ev, binned, fce=None):
 
 
 class BinnedFfts:
-	"""Every window's binned FFT grid for one request, as prepare_export leaves it, keyed by
-	(field, probe, start, end). Each grid is the 8-tuple ShortIntervalPlotter._bin_fft_files returns
+	"""The binned FFT grids of one request's windows, keyed by (field, probe, start, end): every window's, as
+	prepare_export leaves it; under run_export, only the complete windows not yet written. Each grid is the 8-tuple ShortIntervalPlotter._bin_fft_files returns
 	(mean_g: mean power per time bin x channel; time_bins: time-bin edges in s; ye: channel edges;
 	bins: the channels' upper edges in Hz; n_chan; vmi, vma: colour limits; display_dt: time-bin
 	width in s), or None when no FFT rows fell in the window. `complete` is False when the
@@ -775,6 +827,10 @@ class BinnedFfts:
 
 	def has(self, field, probe, start, end):
 		return (field, probe, start, end) in self._grids
+
+	def drop(self, field, probe, start, end):
+		"""Release one window's grid (run_export, once everything that reads it is written)."""
+		self._grids.pop((field, probe, start, end), None)
 
 	def get(self, field, probe, start, end):
 		try:
@@ -830,15 +886,7 @@ def prepare_export(settings, events, log=print, extra_windows=None, cancelled=No
 	progress(files_done, files_total)."""
 	global _prepared
 	_prepared = None
-	settings.validate()
-	os.makedirs(settings.top_dir, exist_ok=True)
-	swept = sweep_partials(settings.top_dir)
-	if swept:
-		log(f'Deleted {swept} partial file(s) a stopped earlier Run left in {settings.top_dir}.')
-	plotter = ShortIntervalPlotter(data_dir=DATA_DIR, pickle_root=PICKLE_ROOT)
-	for field in fields_suffix(settings.fields):
-		plotter._write_bins_readme_for(bins_readme_dir=settings.top_dir, key=field, pad=PAD,
-		                               lpf_lim=settings.lpf_hz, num_bins=NUM_BINS, step=STEP)
+	_open_request_folder(settings, log)
 	windows = {}
 	for event in events:
 		windows.setdefault((event.field, event.probe), []).append((event.start, event.end, False))
@@ -852,9 +900,26 @@ def prepare_export(settings, events, log=print, extra_windows=None, cancelled=No
 	return store
 
 
-def _bin_windows(settings, windows, store, cancelled=None, progress=None):
+def _open_request_folder(settings, log):
+	"""Check the settings, make the request folder, delete the partials a stopped earlier Run left in it, and write
+	its bins READMEs."""
+	settings.validate()
+	os.makedirs(settings.top_dir, exist_ok=True)
+	swept = sweep_partials(settings.top_dir)
+	if swept:
+		log(f'Deleted {swept} partial file(s) a stopped earlier Run left in {settings.top_dir}.')
+	plotter = ShortIntervalPlotter(data_dir=DATA_DIR, pickle_root=PICKLE_ROOT)
+	for field in fields_suffix(settings.fields):
+		plotter._write_bins_readme_for(bins_readme_dir=settings.top_dir, key=field, pad=PAD,
+		                               lpf_lim=settings.lpf_hz, num_bins=NUM_BINS, step=STEP)
+
+
+def _bin_windows(settings, windows, store, cancelled=None, progress=None, on_complete=None):
 	"""prepare_export's FFT step: plan the file jobs (prewarm's planning), give each job the windows its file
-	feeds, run them on a stoppable pool and fold the partials into one _FftGrid per window."""
+	feeds, run them on a stoppable pool and fold the partials into one _FftGrid per window.
+
+	on_complete: optional on_complete(field, probe, start, end), called as each window's grid is put in the store
+	(run_export writes what reads it there and then)."""
 	from ffttest import MAX_POOL_WORKERS, _pool_imap
 	from short_interval import _FftGrid, _bin_fft_job
 	fft_jobs, _owner, _specs = _plan_fft_jobs(
@@ -890,11 +955,16 @@ def _bin_windows(settings, windows, store, cancelled=None, progress=None):
 
 	def finish(target_id):
 		store.put(*targets[target_id], grids.pop(target_id).result())
+		if on_complete is not None:
+			on_complete(*targets[target_id])
 
 	for target_id in list(file_order):
 		if not file_order[target_id]:
 			finish(target_id)
-	job_paths = [fft_path for fft_path in fft_jobs if fft_path in job_targets]
+	# By file time across every field and probe, so the windows complete in time order while the later files are
+	# still being computed. sorted() is stable: files of one time keep their planning order.
+	job_paths = sorted((fft_path for fft_path in fft_jobs if fft_path in job_targets),
+	                   key=lambda fft_path: fft_jobs[fft_path][0][2])
 	n_jobs, n_done = len(job_paths), 0
 	if progress is not None:
 		progress(0, n_jobs)
@@ -903,18 +973,24 @@ def _bin_windows(settings, windows, store, cancelled=None, progress=None):
 	# Results come in job order, which need not be a window's file order. Floating-point sums depend on the
 	# order they are added in, so each window folds its partials strictly in its own file order: one that
 	# arrives early waits in `pending` until every file before it is folded.
-	for fft_path, partials in zip(job_paths, results):
-		for target_id, _geometry in job_targets[fft_path]:
-			pending[target_id][fft_path] = partials.get(target_id)
-			fft_paths = file_order[target_id]
-			while n_folded[target_id] < len(fft_paths) and fft_paths[n_folded[target_id]] in pending[target_id]:
-				grids[target_id].add_partial(pending[target_id].pop(fft_paths[n_folded[target_id]]))
-				n_folded[target_id] += 1
-			if n_folded[target_id] == len(fft_paths):
-				finish(target_id)
-		n_done += 1
-		if progress is not None:
-			progress(n_done, n_jobs)
+	try:
+		for fft_path, partials in zip(job_paths, results):
+			for target_id, _geometry in job_targets[fft_path]:
+				pending[target_id][fft_path] = partials.get(target_id)
+				fft_paths = file_order[target_id]
+				while n_folded[target_id] < len(fft_paths) and fft_paths[n_folded[target_id]] in pending[target_id]:
+					grids[target_id].add_partial(pending[target_id].pop(fft_paths[n_folded[target_id]]))
+					n_folded[target_id] += 1
+				if n_folded[target_id] == len(fft_paths):
+					finish(target_id)
+			n_done += 1
+			if progress is not None:
+				progress(n_done, n_jobs)
+	finally:
+		# An on_complete that raises still shuts the pool down now, not when the traceback is let go.
+		close = getattr(results, 'close', None)
+		if close is not None:
+			close()
 	store.complete = n_done == n_jobs
 	return store
 
@@ -991,3 +1067,101 @@ def export_event(settings, ev, log=print, binned=None, cancelled=None):
 	outcome = WRITTEN_NO_FCE if settings.graph and settings.fce and fce[0].size == 0 else WRITTEN
 	log(f'  {tag}: {outcome} -> {out_dir}')
 	return outcome
+
+
+@dataclass
+class ExportResult:
+	"""What run_export did. outcomes: {event: outcome} of every event it finished, DISCARDED ones left out;
+	images: [(plan, path or None)] of every event image it finished; discarded: the events and image plans deleted
+	because the cancel came while they were being written; complete: False when a cancel stopped the Run."""
+	outcomes: dict
+	images: list
+	discarded: list
+	complete: bool
+
+
+def run_export(settings, events, plans=(), probes=(), log=print, cancelled=None, progress=None, event_done=None):
+	"""A whole Run: the FFTs of every event and event image, each written the moment its FFTs are complete.
+
+	The file jobs run on one pool in time order (prepare_export's planning and binning, _bin_windows). Once every
+	file of an event's window is folded in, the event's CSV and PNG are written (export_event); an event image is
+	drawn once the windows of all its probes are complete (event_images.write_event_images). A window's grid is
+	dropped as soon as the last artifact that reads it is written, so only the windows still waiting for files, or
+	for another probe's window, are held.
+
+	cancelled: optional callable. Once true, no further file is started and nothing more is written; the artifact
+	being written when it comes is deleted, and everything written before it stays. progress: optional
+	progress(files_done, n_files, n_written, n_artifacts). event_done: optional event_done(i, outcome), called as
+	event i of `events` is finished (the verifier's hook)."""
+	import event_images                # here, not at the top: event_images imports this module
+	stop = cancelled or (lambda: False)
+	_open_request_folder(settings, log)
+	windows = {}
+	artifacts = []                     # (event index or image plan, the window keys it reads), events first
+	for i, event in enumerate(events):
+		windows.setdefault((event.field, event.probe), []).append((event.start, event.end, False))
+		artifacts.append((i, {(event.field, event.probe, event.start, event.end)}))
+	for plan in plans:
+		for field_probe, image_windows in event_images.fft_windows([plan], probes).items():
+			windows.setdefault(field_probe, []).extend(image_windows)
+		artifacts.append((plan, {(plan.field, probe, plan.start, plan.end) for probe in probes}))
+	waiting = {}                       # window key -> indexes into artifacts still waiting for it
+	readers = {}                       # window key -> how many unwritten artifacts read it
+	n_missing = []                     # per artifact: how many of its windows are not complete yet
+	for n, (_what, keys) in enumerate(artifacts):
+		n_missing.append(len(keys))
+		for key in keys:
+			waiting.setdefault(key, []).append(n)
+			readers[key] = readers.get(key, 0) + 1
+	store = BinnedFfts()
+	result = ExportResult(outcomes={}, images=[], discarded=[], complete=True)
+	counts = {'files_done': 0, 'n_files': 0, 'written': 0}
+
+	def report():
+		if progress is not None:
+			progress(counts['files_done'], counts['n_files'], counts['written'], len(artifacts))
+
+	def files_progress(files_done, n_files):
+		counts['files_done'], counts['n_files'] = files_done, n_files
+		report()
+
+	def write(n):
+		what, keys = artifacts[n]
+		if isinstance(what, int):
+			event = events[what]
+			outcome = export_event(settings, event, log=log, binned=store, cancelled=stop)
+			if outcome == DISCARDED:
+				result.discarded.append(event)
+				return
+			result.outcomes[event] = outcome
+			if event_done is not None:
+				event_done(what, outcome)
+		else:
+			finished = event_images.write_event_images(settings, [what], probes, cancelled=stop, log=log,
+			                                           binned=store)
+			if not finished:           # the cancel came while it was being drawn: deleted
+				result.discarded.append(what)
+				return
+			result.images.extend(finished)
+		counts['written'] += 1
+		report()
+		for key in keys:
+			readers[key] -= 1
+			if readers[key] == 0:
+				store.drop(*key)
+
+	def on_complete(*key):
+		for n in waiting.pop(key, ()):
+			n_missing[n] -= 1
+			if n_missing[n] == 0 and not stop():
+				write(n)
+
+	if windows:
+		log(f'Computing FFTs for {len(events)} event(s) ...')
+		_bin_windows(settings, windows, store, cancelled=stop, progress=files_progress, on_complete=on_complete)
+	# An image of probes that hold no window at all (none requested) reads nothing, so nothing above wrote it.
+	for n, missing in enumerate(n_missing):
+		if missing == 0 and not stop() and not artifacts[n][1]:
+			write(n)
+	result.complete = store.complete and not stop()
+	return result

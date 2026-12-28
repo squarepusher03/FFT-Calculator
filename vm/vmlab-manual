@@ -1,0 +1,20 @@
+#!/bin/bash
+# vmlab-manual (the VM for use by hand) from WSL: vm/vmlab-manual <command> ...   (vm/manual.py says what each does)
+# VirtualBox is a Windows program, so this runs manual.py under the Windows venv's Python (another: VENV=/mnt/x/.venv).
+# prepare's Setup and --lab are host paths: they are handed over in their Windows form.
+HERE="$(cd "$(dirname "$0")" && pwd)"
+VENV="${VENV:-$HERE/../../.venv}"
+PY="$VENV/Scripts/python.exe"
+if [ ! -x "$PY" ]; then echo "No Python at $PY - point VENV at the Windows venv, e.g.  VENV=/mnt/c/path/to/.venv vm/vmlab-manual ..."; exit 1; fi
+win() { case "$1" in /*) wslpath -w "$1" ;; *) printf '%s' "$1" ;; esac; }
+args=(); cmd=""; take=""
+for a in "$@"; do
+	if [ -n "$take" ]; then args+=("$(win "$a")"); take=""; continue; fi
+	case "$a" in
+		--lab) take=path; args+=("$a"); continue ;;
+		-*) args+=("$a"); continue ;;
+	esac
+	if [ -z "$cmd" ]; then cmd=$a; args+=("$a"); continue; fi
+	if [ "$cmd" = prepare ]; then args+=("$(win "$a")"); else args+=("$a"); fi
+done
+exec "$PY" -I -X utf8 "$(wslpath -w "$HERE/manual.py")" "${args[@]}"

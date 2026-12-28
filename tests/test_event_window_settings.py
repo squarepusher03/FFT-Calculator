@@ -14,7 +14,7 @@ SAVED = {'start_date': '2019-08-16', 'start_time': '07:40', 'end_date': '2019-08
          'fields': {'B': True, 'E': False}, 'probes': {'1': True, '2': False, '3': True, '4': False},
          'lpf_hz': 2000, 'fce': True, 'layout': 'wide', 'csv': True, 'graph': False,
          'power': {'B': ['1e-7', '1e-3'], 'E': ['1e-4', '10']},
-         'group': True, 'include': {'1': True, '2': True, '3': False, '4': True}, 'save_folder': 'C:/out'}
+         'group': True, 'include': {'1': True, '2': True, '3': False, '4': True}}
 
 
 @pytest.fixture

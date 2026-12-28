@@ -23,7 +23,8 @@ def archive_on(settings):
 
 def _export(rng, root):
 	events = ee.find_events(rng, ('B', 'E'), (1, 2), **X.QUIET)
-	s = ee.ExportSettings(root=root, rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=True, graph=False)
+	s = ee.ExportSettings(root=root, rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=True, graph=False,
+	                      span=ee.events_span(events))
 	X.run(s, events)
 	return events, {os.path.relpath(p, s.top_dir): open(p, 'rb').read() for p in X.event_csvs(s.top_dir)}
 

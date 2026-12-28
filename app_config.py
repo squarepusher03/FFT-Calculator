@@ -46,6 +46,9 @@ DEFAULTS = {
 	# Post-process verification (post_verify.py): every request's CSVs checked, every row, by an independent process
 	# with its own downloads; max_staged_gb: how far ahead its downloads may run.
 	'post_verify': {'enabled': True, 'max_staged_gb': 20},
+	# Where Run writes each request's folder (event_window); folder '' is FFTCalculator in the user's Documents folder,
+	# made at the first Run.
+	'output': {'folder': ''},
 	# The log file (app_log): off unless turned on; folder '' is logs beside this settings file.
 	'log': {'enabled': False, 'folder': ''},
 	'event_ui': {},

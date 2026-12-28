@@ -32,12 +32,42 @@ vm/vmlab-dryrun win11          # reset, Setup only into Downloads, install, one 
 vm/vmlab run win11 -- cmd /c dir Q:\              # any command, as the test user (--admin, --desktop, --cwd)
 vm/vmlab push win11 dist\thing.exe "C:\Users\Public"   # files in
 vm/vmlab pull win11 "Q:\FFTCalculator\installer_build\tests" .\results   # files out
-vm/vmlab up win11 --gui        # see the VM's screen and use it by hand
+vm/vmlab up win11 --gui        # see the test VM's screen (to use a VM by hand: vm/vmlab-manual, below)
 vm/vmlab list                  # every profile, whether its VM exists, its snapshots
 ```
 
 `vm/vmlab.py` documents every command. Builds and runs are headless unless `--gui` is given, so nothing appears on
 the desktop. `vmlab screenshot <profile>` shows what a headless VM is doing.
+
+## Two VMs: the automated tests' and one for use by hand
+
+Graham, 2026-12-28: "I suggest making a method of doing your own automated testing and another of allowing me to
+manually test".
+
+| | automated | by hand |
+|---|---|---|
+| VM | `vmlab-win11` | `vmlab-win11-manual`, a linked clone of `vmlab-win11`'s `base` |
+| used by | `vm/vmlab`, `installer/setup_only_tests/run`, `installer/uninstall_only_tests/run`, `app_only_tests/run` | Graham, in a window on this desktop |
+| state | back to `base` before every run; nothing kept | `clean` (fresh Windows) and `ready` (Setup installed, a week of MMS data downloaded); changed freely in between |
+| window | none (headless) | VirtualBox's window |
+| nudged (VirtualBox #1003) | by the test's own process while it runs | by a process of its own, started by `open`, until the VM is off |
+
+```
+vm/vmlab-manual create                     # once: the clone and its 'clean' snapshot (seconds)
+vm/vmlab-manual prepare <setup.exe>        # from 'clean': install, download MMS1 B, E and FGM for 2019-08-12..18
+                                           #   (--start, --days, --probe), shut down, snapshot 'ready'
+vm/vmlab-manual open --at ready            # back to 'ready' and open it in a window; plain `open` keeps its state
+vm/vmlab-manual close                      # shut it down (its own Start menu does the same)
+vm/vmlab-manual status                     # off or running, snapshots, nudge
+vm/vmlab-manual shortcuts                  # once: the two shortcuts below on this PC's desktop and Start menu
+```
+
+**To open it: double-click "FFTCalculator manual VM" on the desktop** (or Start, type "manual VM", Enter). Its window closes by itself once the VM is open and stays open only on an error. "FFTCalculator manual VM - back to ready" goes back to 'ready' first and asks before it does. Closing the VM's window shuts Windows down in it; saving the machine state is not offered. The shortcuts point into the repo: run `shortcuts` again after the repo folder moves. Double-clicking `vm\vmlab-manual.cmd` runs `open` too. Open the manual VM this way, not from VirtualBox Manager: a VM
+started there is not nudged and can stall for minutes. One VM at a time: `open` and `prepare` refuse while another
+vmlab VM runs, and every automated test refuses to start while the manual VM runs (`vmlab.refuse_beside_manual`).
+The clone shares `vmlab-win11`'s `base` disk: run `vm/vmlab-manual destroy` before deleting or retaking `base`.
+`prepare` downloads in the VM as the event window's Find events does (`guest/windows/manual_download.py`), then runs
+Find events over the week once, so the presentation's Find events downloads nothing.
 
 ## The machines
 
@@ -302,4 +332,6 @@ which reads through `\\?\`. Report: `<lab>\runs\<profile>-uninstall-<time>\`: `r
 | `uninstall_test.py`, `vmlab-uninstall-test`, `vmlab-uninstall-test.cmd` | the uninstaller test (scenarios A-G above) |
 | `guest/windows/uninstall_ui.ps1`, `snapshot.ps1` | its dialog driver (Win32: WM_GETTEXT, WM_COMMAND) and its before/after snapshot |
 | `guest/windows/app_close_probe.py` | starts the installed app as its launcher does, logging its threads and exit (a `start_app` option, for diagnosis) |
+| `manual.py`, `vmlab-manual`, `vmlab-manual.cmd` | the VM for use by hand (above) |
+| `guest/windows/manual_install.ps1`, `manual_download.py` | its Setup step and its week of MMS data, run in the VM |
 | `tests/test_vmlab.py` | offline tests: the CD writer, the seeds, the profiles (`pytest vm/tests`) |

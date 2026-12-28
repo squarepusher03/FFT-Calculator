@@ -1,5 +1,5 @@
-"""Helpers for the export tests: run a request the way the window's Run does (prepare, write each event, draw the
-event images, all inside one FFT scratch scope) and read what it wrote."""
+"""Helpers for the export tests: run a request the way the window's Run does (event_export.run_export, inside one
+FFT scratch scope) and read what it wrote."""
 import glob
 import os
 import re
@@ -15,18 +15,15 @@ QUIET = dict(log=lambda *a: None)
 
 
 def run(settings, events, probes=None, images=True, cancelled=None):
-	"""{event: outcome}, [(plan, path)] -- what the window's Run computes and writes."""
+	"""{event: outcome}, [(plan, path)] -- what the window's Run computes and writes. An event deleted because the
+	cancel came while it was being written has the outcome DISCARDED; one the Run never reached is left out."""
 	plans = event_images.plan_images(events) if (images and settings.graph) else []
 	probes = probes or tuple(sorted({e.probe for e in events}))
 	with ffttest.fft_scratch_scope(ee.PICKLE_ROOT):
-		try:
-			binned = ee.prepare_export(settings, events, extra_windows=event_images.fft_windows(plans, probes),
-			                           cancelled=cancelled, **QUIET)
-			outcomes = {ev: ee.export_event(settings, ev, binned=binned, cancelled=cancelled, **QUIET) for ev in events}
-			drawn = event_images.write_event_images(settings, plans, probes, binned=binned, **QUIET) if plans else []
-		finally:
-			ee.forget_prepared()
-	return outcomes, drawn
+		result = ee.run_export(settings, events, plans=plans, probes=probes, cancelled=cancelled, **QUIET)
+	outcomes = dict(result.outcomes)
+	outcomes.update((item, ee.DISCARDED) for item in result.discarded if isinstance(item, ee.Event))
+	return outcomes, result.images
 
 
 def files_under(folder):

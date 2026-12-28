@@ -147,10 +147,10 @@ def test_prepare_export_bins_what_the_pickles_gave_and_writes_none(tmp_path, mon
 	monkeypatch.setattr(ee, 'DATA_DIR', data)
 	monkeypatch.setattr(ffttest, 'MAX_POOL_WORKERS', 2)
 	rng = ee.RequestRange(T(0), T(10))
-	settings = ee.ExportSettings(root=str(tmp_path / 'out'), rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=False,
-	                             layout='tall', scales=None, csv=True, graph=False)
 	events = [ee.Event(1, 'B', T(0.5), T(6.5), False, False), ee.Event(1, 'B', T(7), T(7.2), False, False),
 	          ee.Event(1, 'E', T(1), T(4.75), False, False)]
+	settings = ee.ExportSettings(root=str(tmp_path / 'out'), rng=rng, fields=('B', 'E'), lpf_hz=3000, fce=False,
+	                             layout='tall', scales=None, csv=True, graph=False, span=ee.events_span(events))
 	extra = {('B', 1): [(T(0), T(8), False)], ('E', 1): [(T(0.5), T(6.5), False)]}
 	windows = {}
 	for ev in events:
@@ -189,9 +189,9 @@ def test_prepare_export_cancelled_is_incomplete(tmp_path, monkeypatch):
 	monkeypatch.setattr(ee, 'PICKLE_ROOT', str(tmp_path / 'cache'))
 	monkeypatch.setattr(ffttest, 'MAX_POOL_WORKERS', 2)
 	rng = ee.RequestRange(T(0), T(10))
-	settings = ee.ExportSettings(root=str(tmp_path / 'out'), rng=rng, fields=('B',), lpf_hz=3000, fce=False,
-	                             layout='tall', scales=None, csv=True, graph=False)
 	ev = ee.Event(1, 'B', T(0.5), T(6.5), False, False)
+	settings = ee.ExportSettings(root=str(tmp_path / 'out'), rng=rng, fields=('B',), lpf_hz=3000, fce=False,
+	                             layout='tall', scales=None, csv=True, graph=False, span=ee.events_span([ev]))
 	store = ee.prepare_export(settings, [ev], log=lambda *_: None, cancelled=lambda: True)
 	assert not store.complete and not store.has('B', 1, ev.start, ev.end)
 	assert multiprocessing.active_children() == []

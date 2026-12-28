@@ -20,6 +20,7 @@ files at the real paths and names, holding just the variables the pipeline
 reads, written with spacepy (the `plasma` env).
 """
 import os
+import re
 import sys
 from datetime import datetime, timedelta
 
@@ -243,7 +244,23 @@ def test_check_cdfs_deletes_and_logs_unreadable_files(tmp_path, capsys):
 	assert os.path.exists(good) and not os.path.exists(html) and not os.path.exists(truncated)
 	with open(log) as fh:
 		assert fh.read().splitlines() == [html, truncated]
-	assert capsys.readouterr().out.count('Bad CDF, deleting:') == 2
+	# Each rejected file is announced once. The page is no CDF at all; the truncated file may still open and then
+	# lack the variables the app reads, which is announced as no usable data rather than as a bad CDF.
+	html_name, truncated_name = os.path.basename(html), os.path.basename(truncated)
+	bad_cdf = re.compile(r'^Bad CDF, deleting: (\S+) ')
+	no_data = re.compile(r'^(\S+): no MMS data usable here ')
+	announced = []
+	for line in capsys.readouterr().out.splitlines():
+		match = bad_cdf.match(line)
+		if match:
+			announced.append((match.group(1), 'bad'))
+			continue
+		match = no_data.match(line)
+		if match:
+			announced.append((match.group(1), 'no data'))
+	assert len(announced) == 2
+	assert (html_name, 'bad') in announced
+	assert (truncated_name, 'bad') in announced or (truncated_name, 'no data') in announced
 
 
 def test_check_cdfs_checks_each_file_version_once_per_process(tmp_path, monkeypatch):

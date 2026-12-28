@@ -90,10 +90,13 @@ def find(window, timeout=180):
 
 
 def run(window, timeout=300):
+	"""Select every listed event and Run. Returns the events Run was given: the request folder is named after them."""
 	window.select_all_btn.click()
+	events = window._selected_events()
 	assert window.run_btn.isEnabled(), window.status_label.text()
 	window.run_btn.click()
 	wait_idle(window, timeout)
+	return events
 
 
 def rows(window):

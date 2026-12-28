@@ -59,6 +59,7 @@ POINTER = os.path.join(HERE, 'vmlab.local.json')         # {"lab": "<folder>"}: 
 # guestcontrol copyto/copyfrom, one zip at a time.
 GUEST_IO = r'C:\vmlab-io'
 BASE = 'base'
+MANUAL_VM = 'vmlab-win11-manual'                    # the VM for use by hand (vm/manual.py)
 PS_EXE = r'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'
 GUEST_PYTHON = r'C:\vmlab-harness\python'           # the folder provisioning opens to the Users group
 
@@ -997,6 +998,13 @@ def _require_vm(p):
 	return name
 
 
+def refuse_beside_manual(name):
+	"""One VM at a time (a 32 GB PC): no other VM starts while the one for use by hand runs (vm/manual.py)."""
+	if name != MANUAL_VM and running(MANUAL_VM):
+		raise Fail(f'{MANUAL_VM}, the VM for use by hand, is running. One VM at a time: shut it down first '
+		           '(vm/vmlab-manual close, or its own Start menu).')
+
+
 def bring_up(lab, p, gui=False, timeout=900):
 	"""Start the VM if it is off and wait until it answers. A VM this call started that has not answered after
 	`retry_after` is restarted once: VirtualBox 7.0.0 under Hyper-V sometimes stalls a boot for good (measured
@@ -1004,6 +1012,7 @@ def bring_up(lab, p, gui=False, timeout=900):
 	name = _require_vm(p)
 	started_here = not running(name)
 	if started_here:
+		refuse_beside_manual(name)
 		isolate(name)
 		vbm('startvm', name, '--type', 'gui' if gui else 'headless')
 	nudge(name)
@@ -1040,6 +1049,7 @@ def reset(lab, p, to=BASE, gui=False):
 	name = _require_vm(p)
 	if to not in snapshots(name):
 		raise Fail(f'{name} has no snapshot {to!r} (it has: {", ".join(snapshots(name)) or "none"})')
+	refuse_beside_manual(name)
 	power_off(name, gracefully=False)
 	vbm('snapshot', name, 'restore', to, timeout=900)
 	return bring_up(lab, p, gui=gui)
