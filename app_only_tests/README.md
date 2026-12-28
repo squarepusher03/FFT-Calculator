@@ -13,7 +13,7 @@ The suite does not test the installer or uninstaller: it only runs Setup to get 
 
 ## Where it runs
 
-It runs only in the test VM (`vmlab-win11`), on what PlasmaCoop's Setup installs there and nothing else. It never runs on the dev PC, in WSL, in the venv or on any other installed Python.
+It runs only in the test VM (`vmlab-win11`), on what FFTCalculator's Setup installs there and nothing else. It never runs on the dev PC, in WSL, in the venv or on any other installed Python.
 
 ```
 app_only_tests/run                     # reset the VM, install the newest Setup, every test, VM off
@@ -31,7 +31,7 @@ Each run does the following:
    - no Python on PATH or in the registry;
    - no Python folder;
    - no `PYTHON*` variables;
-   - no PlasmaCoop.
+   - no FFTCalculator.
 
    The Store's `python.exe` alias is noted, not counted: it only opens the Store.
 3. It then runs the Setup silently from Downloads (`--dir` picks the folder) and finds the install from its uninstall entry.
@@ -53,7 +53,7 @@ Setup installs no pytest, so the suite brings its own runner. `apptest.py` uses 
 - `apptest.raises`, `importorskip`, `skip` and `fail`;
 - `-k`, `-m` and `-x`.
 
-A module attribute named `test_...` that is not a function is reported as an error, never skipped silently. A full run collects 184 cases and `--cases quick` collects 178.
+A module attribute named `test_...` that is not a function is reported as an error, never skipped silently. A full run collects 206 cases and `--cases quick` collects 200.
 
 A test still running after 15 minutes has every thread's stack dumped, and the run ends.
 
@@ -68,7 +68,7 @@ Every Python process of the suite loads `guard.py`, child processes included. Th
 
 CDAWeb is `fakecdaweb.py`, a local server for the same listing and file URLs the app and the verifier use. It can also fail on cue: 429, 404, truncated or HTML bodies, slow transfers.
 
-The suite runs the app in the environment the installed launcher gives it. `conftest.py` calls `prepare_environment` from the install's own `PlasmaCoop.pyw`, which does three things:
+The suite runs the app in the environment the installed launcher gives it. `conftest.py` calls `prepare_environment` from the install's own `FFTCalculator.pyw`, which does three things:
 - it clears `PYTHON*` and Qt variables left by other programs;
 - it tells Qt where its plugins are, because Qt's own lookup fails under a CJK folder;
 - it puts temporary files in the install's `tmp\` and library caches in its `cache\`.
@@ -76,7 +76,7 @@ The suite runs the app in the environment the installed launcher gives it. `conf
 Temporary files the app leaves in `tmp\` fail the run. The installed Python also tries to write `.pyc` files into the install, for modules Setup ships without one. That is not the app writing. The guard still refuses them, and Python takes a failed write silently. The run lists them as a note and does not fail.
 
 Everything a test writes goes to one session folder, `%LOCALAPPDATA%\Temp\pct-<time>`:
-- the settings file, which `PLASMACOOP_CONFIG` points to;
+- the settings file, which `FFTCALCULATOR_CONFIG` points to;
 - the data folder;
 - the output.
 
@@ -116,13 +116,15 @@ The signals are tones and noise of known size, so results can be checked against
 | `test_request.py` | time parsing, ranges, folder and event names, the frequency ceiling, export-setting validation |
 | `test_events.py` | the 1.5 s event gap, the 2 s split, short runs (<10 samples), quality tiers, ZZZ edges, file seams and overlaps, grouping, FGM coverage |
 | `test_acquisition.py` | coverage, validation, and corrupt files (garbage, HTML, truncated, bit flip, 429 page) deleted before any FFT |
+| `test_missing_variables.py` | a CDF without a variable the app reads (MMS4's 2-D-only E files from 2023-07-04 on): handled as a corrupt file, one short line in the window, the error in the log file when the log is on |
+| `test_app_log.py` | the log file (`app_log`): off by default, one file a day (made by the day's first entry, added to when there already, the next day's after midnight), logs beside the settings file unless another folder is set, one open file, entry layout, named values, exceptions with tracebacks, UTF-8, never raises |
 | `test_downloads.py` | CDAWeb downloads: layout, skip same-size files, 404, 429, bad bodies retried, cancel deletes only the `.part` |
 | `test_export.py` | tone in its bin, time grid, byte-identical reruns, CSV/graph independence, tall/wide, cancel keeps old files, no FFT files left |
 | `test_parseval.py` | see Parseval above |
 | `test_images.py` | event-image planning and drawing, the No-data row |
 | `test_archive.py` | archived output byte-identical to CDF output, delete or keep CDFs, a damaged row caught and dropped |
 | `test_verifier.py` | the independent verifier: all CSVs match; a doubled cell found, with evidence kept; as its own process; abandon |
-| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, folder-exists question, cancel, input checks, settings saved and restored, verification on |
+| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, folder-exists question, cancel, input checks, settings saved and restored, the Log box (off by default, applied at once, saved), verification on |
 | `test_window_process.py` | the window as its own process: launch, a whole Run, quit while busy (waits then closes, rc 0), force quit (rc 1); no process of it left behind |
 | `test_explorer.py` | the output explorer: states from report.json, differing-files pane, read-only |
 | `test_launcher.py` | `event_ui.py` imports nothing heavy; the Windows lock: one program at a time, children share it, a killed holder leaves nothing, the real app refuses to start (exit 3) while another program holds it |
@@ -132,4 +134,4 @@ The signals are tones and noise of known size, so results can be checked against
 - The installer and uninstaller themselves (their own suites test them).
 - B at 16384 Hz (schb): `B_BURST` is a code constant, not a setting, so the installed app always runs scb.
 - The real CDAWeb and SDC servers, and the SDC source.
-- The legacy tools (`main.py`, `ffttest.py` plotting, `short_interval.py` plots, `download.py`).
+- The legacy tools (`ffttest.py` plotting, `short_interval.py` plots).

@@ -1,8 +1,7 @@
-"""The installer against APP_OUTLINE.md's promises, in a vmlab Windows VM (2026-12-15, Graham: "extensively test the
-installer, refer to the APP_OUTLINE.md to see what is expected of it").
+"""The installer in a vmlab Windows VM (2026-12-15, Graham: "extensively test the installer").
 
   vm/vmlab-installer-test inventory win11 [--tag <name>]   what the VM holds now (installs, test traces), as it is
-  vm/vmlab-installer-test clean win11                      reset to 'base', then prove nothing of PlasmaCoop's is there
+  vm/vmlab-installer-test clean win11                      reset to 'base', then prove nothing of FFTCalculator's is there
   vm/vmlab-installer-test run win11 [--only S1,S2] [--keep]   the scenarios below, from a clean reset
   vm/vmlab-installer-test suite win11 check|check-all [--visible] [--only=...]   installer/make.py's own suites in the VM
   vm/vmlab-installer-test clone|unclone win11 [--suffix b]  a linked clone of 'base' (run --clone b; vm/on_clone.py)
@@ -10,24 +9,24 @@ installer, refer to the APP_OUTLINE.md to see what is expected of it").
 
 One VM at a time (Graham, 2026-12-15: the PC has 32 GB): a clone is for when Graham says two may run at once.
 
-APP_OUTLINE.md's installer section, and the parts of the run it names (launch, the one lock, instance locks, the
-settings file), checked on a machine unlike the build PC (no E:, a CJK user name, an exFAT drive):
+The installer and the parts of the run it touches (launch, the one lock, instance locks, the settings file),
+checked on a machine unlike the build PC (no E:, a CJK user name, an exFAT drive):
 
-  S1  the Setup file: PlasmaCoop-Setup-<version>.exe, no admin rights asked (manifest asInvoker), no database inside
+  S1  the Setup file: FFTCalculator-Setup-<version>.exe, no admin rights asked (manifest asInvoker), no database inside
   S2  install as a standard user to the default folder: no elevation, nothing machine-wide (HKLM, Program Files,
       ProgramData), the layout <..>\\THEMIS-FFT-CALCULATOR\\{program,data,tmp,cache}, settings, README, uninstaller
   S3  its own Python: the PC has none; the install's runs 3.12.10 under -I, ignores a planted user site, and every
       package is the version requirements.lock.txt pins; no database, CDF, archive or settings shipped
   S4  no drive letter from the build PC anywhere in what was installed (settings, registry, shortcuts, app code)
   S5  the event window from the Start-menu shortcut: the window "FFT Calculator" opens, holds the one lock (a silent
-      Setup and a silent uninstall both refuse: another PlasmaCoop program is running), closes cleanly
+      Setup and a silent uninstall both refuse: another FFTCalculator program is running), closes cleanly
   S6  a program using the database (preproc_archive._connect) holds the one lock: Setup and the uninstaller refuse
   S7  the settings file: missing -> defaults, the app starts; unreadable -> kept as .unreadable-<time> on reinstall
   S8  other places: Q:\\ (NTFS, Greek/CJK folder), R:\\ (exFAT, a whole drive) with the database elsewhere; each gets
       THEMIS-FFT-CALCULATOR added, its own data folder, and the app starts from there
   S9  the uninstaller wizard's "Also delete the database?" has No as its default button, and No keeps the database
   S10 upgrade from the previous Setup keeps settings and database; the older Setup over the newer one refuses
-  S11 the end: every scenario uninstalled; nothing of PlasmaCoop's left (inventory)
+  S11 the end: every scenario uninstalled; nothing of FFTCalculator's left (inventory)
   S12 the folder chosen for the install (Graham, 2026-12-16): the uninstaller removes it only when Setup made it,
       and only once empty (an existing folder stays; a user's file or a kept database keeps the folder holding it)
   firststart: Setup's time and file count, and the window's first start measured five ways (see cmd_firststart)
@@ -78,7 +77,7 @@ def clean_problems(inv):
 	          'vmlab_harness', 'documents'):
 		if inv.get(k):
 			bad[k] = inv[k]
-	for k in ('hkcu_plasmacoop', 'hklm_plasmacoop', 'user_site'):
+	for k in ('hkcu_fftcalculator', 'hklm_fftcalculator', 'user_site'):
 		if inv.get(k):
 			bad[k] = True
 	# This process's own guest scripts aside: run-<pid>-<8 hex>.ps1 delete themselves as their first line, but one copied
@@ -107,7 +106,7 @@ def clean_problems(inv):
 # aside), each Path exactly these entries in this order (an empty entry or a trailing \ aside), and no other name but
 # Windows' own: the hardware's (ENV_ANY, any value) and OneDrive's first-run value (WINDOWS_ONEDRIVE), pointing into
 # the profile's own OneDrive folder. Neither Setup, the uninstaller nor the app writes any of these: Setup's
-# SetEnvironmentVariableW calls (TEMP, TMP, TMPDIR, PLASMACOOP_CONFIG) change only its own process's.
+# SetEnvironmentVariableW calls (TEMP, TMP, TMPDIR, FFTCALCULATOR_CONFIG) change only its own process's.
 ENV_DEFAULT = {
 	'machine': {'ComSpec': r'%SystemRoot%\system32\cmd.exe', 'DriverData': r'C:\Windows\System32\Drivers\DriverData',
 	            'OS': 'Windows_NT', 'PATHEXT': '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
@@ -201,7 +200,7 @@ def cmd_clean(args):
 		json.dump(inv, fh, indent=1, ensure_ascii=False)
 	print(json.dumps(inv, indent=1, ensure_ascii=False))
 	bad = clean_problems(inv)
-	say(('clean: nothing of PlasmaCoop or the tests in the VM' if not bad else 'NOT clean: ' + json.dumps(bad, ensure_ascii=False)[:2000])
+	say(('clean: nothing of FFTCalculator or the tests in the VM' if not bad else 'NOT clean: ' + json.dumps(bad, ensure_ascii=False)[:2000])
 	    + f'\nsaved {dest}')
 	if not args.keep:
 		vmlab.power_off(vmlab.vm_name(p), gracefully=True)
@@ -224,7 +223,7 @@ def cmd_suite(args):
 	os.makedirs(dest, exist_ok=True)
 	# Proved before anything goes in, not taken on trust from the snapshot (Graham, 2026-12-18: "every time you test the
 	# installer, you make sure there's no installed files related to the program before the installation"; "Make sure
-	# the global environment variables are default"): nothing of PlasmaCoop's anywhere, no test's traces, no Python but
+	# the global environment variables are default"): nothing of FFTCalculator's anywhere, no test's traces, no Python but
 	# Windows' Store aliases, and the machine's and the user's environment, PATH included, Windows' own.
 	g.wait_desktop()                                       # as `clean` and `run` do: the test user logged on
 	inv0 = inventory(g)
@@ -237,12 +236,12 @@ def cmd_suite(args):
 		if not args.keep:
 			vmlab.power_off(vmlab.vm_name(p), gracefully=True)
 		return 1
-	say('clean before the run: nothing of PlasmaCoop or of the tests, no Python but the Store aliases, the global '
+	say('clean before the run: nothing of FFTCalculator or of the tests, no Python but the Store aliases, the global '
 	    'environment (PATH included) Windows\' own')
 	where = vmlab.stage(lab, p, with_stage=args.target == 'check-all')
 	older = args.older
 	if older is None and args.target == 'check-all':
-		flat = [x for x in sorted(os.listdir(os.path.join(make.BUILD_ROOT, 'output'))) if re.match(r'PlasmaCoop-Setup-2026\.11\.25\.exe$', x)]
+		flat = [x for x in sorted(os.listdir(os.path.join(make.BUILD_ROOT, 'output'))) if re.match(r'FFTCalculator-Setup-2026\.11\.25\.exe$', x)]
 		older = os.path.join(make.BUILD_ROOT, 'output', flat[0]) if flat else None
 	if older:
 		say(f'  {os.path.basename(older)} (the older Setup) -> {where["data"]}\\installer_build\\output')
@@ -330,7 +329,7 @@ def cmd_attach(args):
 # --------------------------------------------------------------------------------------------- the scenarios (run)
 
 LOCK_NAME = re.compile(r'^([A-Za-z0-9_.\-]+)==(\S+)')
-START_LNK = r'Microsoft\Windows\Start Menu\Programs\PlasmaCoop.lnk'
+START_LNK = r'Microsoft\Windows\Start Menu\Programs\FFTCalculator.lnk'
 WINDOW_TITLE = 'FFT Calculator'
 RULES_DEFAULT_NO = [
 	{'id': 'confirm', 'match': '(?i)completely remove', 'press': 'Yes'},
@@ -435,11 +434,11 @@ class Run:
 		return got
 
 	def reg(self):
-		"""Every value of HKCU\\Software\\PlasmaCoop and of the uninstall entry."""
+		"""Every value of HKCU\\Software\\FFTCalculator and of the uninstall entry."""
 		from dryrun import APP_KEY, guest_json
 		return guest_json(self.g, f"""
 $r = @{{}}
-foreach ($k in @('HKCU:\\Software\\PlasmaCoop', {_ps_quote(APP_KEY)})) {{
+foreach ($k in @('HKCU:\\Software\\FFTCalculator', {_ps_quote(APP_KEY)})) {{
   $i = Get-Item -LiteralPath $k -ErrorAction SilentlyContinue
   if ($i) {{ $v = @{{}}; foreach ($n in $i.GetValueNames()) {{ $v[$n] = "$($i.GetValue($n))" }}; $r[$k] = $v }}
 }}
@@ -458,9 +457,9 @@ if ($r.exists) {{
   $all = @([IO.Directory]::EnumerateFiles('\\\\?\\' + $root, '*', 'AllDirectories'))
   $r.files = $all.Count
   $r.suspect = @($all | Where-Object {{ $_ -match '\\.(sqlite|sqlite-wal|sqlite-shm|cdf|part|partial)$|mms_preprocessed|sdc_pacer\\.json|corrupted\\.txt|cdf_validation\\.sqlite' }} | ForEach-Object {{ $_.Substring(4) }})
-  $r.configs = @($all | Where-Object {{ $_ -match 'plasmacoop_config\\.json' }} | ForEach-Object {{ $_.Substring(4) }})
+  $r.configs = @($all | Where-Object {{ $_ -match 'fftcalculator_config\\.json' }} | ForEach-Object {{ $_.Substring(4) }})
   $r.text_with_build_pc = @($all | Where-Object {{ $_ -match '\\.(json|txt|md|cfg|ini|pth|rc)$' -and $_ -notmatch '\\\\program\\\\python\\\\' }} | Where-Object {{
-      $t = [IO.File]::ReadAllText($_); $t -match '(?i)\\bE:[\\\\/]PlasmaCoop|gramb|C:[\\\\/]Users[\\\\/]gramb' }} | ForEach-Object {{ $_.Substring(4) }})
+      $t = [IO.File]::ReadAllText($_); $t -match '(?i)\\bE:[\\\\/]FFTCalculator|gramb|C:[\\\\/]Users[\\\\/]gramb' }} | ForEach-Object {{ $_.Substring(4) }})
 }}
 """, timeout=900)
 
@@ -488,7 +487,7 @@ def cmd_run(args):
 	out_dir = os.path.join(make.BUILD_ROOT, 'output')
 	older_host = args.older
 	if not older_host:
-		found = sorted(x for x in os.listdir(out_dir) if re.match(r'PlasmaCoop-Setup-\d{4}\.\d\d\.\d\d\.exe$', x))
+		found = sorted(x for x in os.listdir(out_dir) if re.match(r'FFTCalculator-Setup-\d{4}\.\d\d\.\d\d\.exe$', x))
 		earlier = [x for x in found if x < os.path.basename(new_host)]
 		older_host = os.path.join(out_dir, earlier[-1]) if earlier else None
 	only = set(x.strip().upper() for x in (args.only or '').split(',') if x.strip())
@@ -507,19 +506,19 @@ def cmd_run(args):
 		if want('S1'):
 			say('S1. The Setup file (on this PC)')
 			name = os.path.basename(new_host)
-			s.check('S1: named PlasmaCoop-Setup-<yyyy.mm.dd>.exe, the version in its name equals its version resource',
-			        re.fullmatch(r'PlasmaCoop-Setup-(\d{4}\.\d\d\.\d\d)\.exe', name) is not None
-			        and name[len('PlasmaCoop-Setup-'):-4] == new_v, file=name, version=new_v)
+			s.check('S1: named FFTCalculator-Setup-<yyyy.mm.dd>.exe, the version in its name equals its version resource',
+			        re.fullmatch(r'FFTCalculator-Setup-(\d{4}\.\d\d\.\d\d)\.exe', name) is not None
+			        and name[len('FFTCalculator-Setup-'):-4] == new_v, file=name, version=new_v)
 			with open(new_host, 'rb') as fh:
 				head = fh.read(8 * 1024 * 1024)
 			lv = re.search(rb'requestedExecutionLevel\s+level="(\w+)"', head)
 			s.check('S1: its manifest asks for no admin rights (requestedExecutionLevel asInvoker)',
 			        bool(lv) and lv.group(1) == b'asInvoker', level=lv and lv.group(1).decode())
-			iss = open(os.path.join(vmlab.REPO, 'installer', 'PlasmaCoop.iss'), encoding='utf-8').read()
+			iss = open(os.path.join(vmlab.REPO, 'installer', 'FFTCalculator.iss'), encoding='utf-8').read()
 			s.check('S1: the script installs per user (PrivilegesRequired=lowest), 64-bit, Windows 10 and later',
 			        all(x in iss for x in ('PrivilegesRequired=lowest', 'ArchitecturesAllowed=x64compatible', 'MinVersion=10.0')))
 			stage_bad = [os.path.join(d, f) for d, _s, fs in os.walk(os.path.join(make.BUILD_ROOT, 'stage')) for f in fs
-			             if re.search(r'\.(sqlite|cdf)$|^plasmacoop_config\.json|^\.plasmacoop_install_id$|^corrupted\.txt$', f, re.I)]
+			             if re.search(r'\.(sqlite|cdf)$|^fftcalculator_config\.json|^\.fftcalculator_install_id$|^corrupted\.txt$', f, re.I)]
 			s.check('S1: what the build packed (stage\\) holds no database, archive, CDF, settings file or install ID',
 			        not stage_bad, found=stage_bad[:5])
 
@@ -529,7 +528,7 @@ def cmd_run(args):
 		g.wait_desktop()
 		inv0 = inventory(g)
 		report['inventory_before'] = inv0
-		s.check('0: the VM is clean (nothing of PlasmaCoop, no test traces, no Python but Windows\' Store aliases, the '
+		s.check('0: the VM is clean (nothing of FFTCalculator, no test traces, no Python but Windows\' Store aliases, the '
 		        'global environment, PATH included, Windows\' own)', not clean_problems(inv0), problems=clean_problems(inv0))
 		iso = isolation(g)
 		s.check('0: isolated (no shared folder, no network drive, this PC\'s localhost unreachable)',
@@ -567,29 +566,29 @@ def cmd_run(args):
 			raise Fail('S2: nothing installed; stopping.')
 		t = R.tree(app)
 		report['S2']['tree'] = t
-		# APP_OUTLINE: <any>\\THEMIS-FFT-CALCULATOR\\{program,data,tmp,cache}. Setup makes program\\, data\\ and tmp\\ (its
+		# The layout: <any>\\THEMIS-FFT-CALCULATOR\\{program,data,tmp,cache}. Setup makes program\\, data\\ and tmp\\ (its
 		# settings step runs with TEMP there); cache\\ is the launcher's, made at the app's first start (checked in S5).
 		s.check('S2: after Setup: THEMIS-FFT-CALCULATOR\\{program,data,tmp} + settings, README, uninstaller (cache\\ at first start)',
-		        set(t.get('top') or []) - {'cache'} == {'program', 'data', 'tmp', 'plasmacoop_config.json', 'README.md',
+		        set(t.get('top') or []) - {'cache'} == {'program', 'data', 'tmp', 'fftcalculator_config.json', 'README.md',
 		                                                'unins000.exe', 'unins000.dat'}, top=t.get('top'))
 		report['S2']['cache_after_setup'] = 'cache' in (t.get('top') or [])
-		s.check('S2: program\\ holds python\\, app\\, setup\\ and the launcher PlasmaCoop.pyw',
-		        set(t.get('program') or []) == {'python', 'app', 'setup', 'PlasmaCoop.pyw'}, program=t.get('program'))
+		s.check('S2: program\\ holds python\\, app\\, setup\\ and the launcher FFTCalculator.pyw',
+		        set(t.get('program') or []) == {'python', 'app', 'setup', 'FFTCalculator.pyw'}, program=t.get('program'))
 		cfg = st.get('settings') or {}
 		want_root = app.replace('\\', '/') + '/data'
 		s.check('S2: settings data_root = <main>/data, cdf_dir = <main>/data/pydata',
 		        cfg.get('data_root') == want_root and cfg.get('cdf_dir') == want_root + '/pydata',
 		        data_root=cfg.get('data_root'), cdf_dir=cfg.get('cdf_dir'))
-		s.check('S2: the uninstall entry: PlasmaCoop ' + new_v, (st.get('entry') or {}).get('name') == 'PlasmaCoop'
+		s.check('S2: the uninstall entry: FFTCalculator ' + new_v, (st.get('entry') or {}).get('name') == 'FFTCalculator'
 		        and (st.get('entry') or {}).get('version') == new_v, entry=st.get('entry'))
 		s.check('S2: Start-menu and desktop shortcuts made', st.get('start_menu_lnk') and st.get('desktop_lnk'))
 		inv = inventory(g)
 		s.check('S2: nothing machine-wide: no HKLM key or uninstall entry, nothing in ProgramData or Public',
-		        not inv.get('hklm_plasmacoop') and not [e for e in inv.get('uninstall_entries') or [] if e.upper().startswith('HKEY_LOCAL_MACHINE')]
+		        not inv.get('hklm_fftcalculator') and not [e for e in inv.get('uninstall_entries') or [] if e.upper().startswith('HKEY_LOCAL_MACHINE')]
 		        and not [h for h in inv.get('named_hits') or [] if h.lower().startswith(('c:\\programdata', 'c:\\users\\public'))],
 		        entries=inv.get('uninstall_entries'), hits=[h for h in inv.get('named_hits') or [] if not h.lower().startswith(app.lower())])
 		pf = guest_json(g, "$r = @{ pf = @(Get-ChildItem -LiteralPath $env:ProgramFiles, ${env:ProgramFiles(x86)} -Force -ErrorAction SilentlyContinue | "
-		                   "Where-Object { $_.Name -match 'PlasmaCoop|THEMIS|Python' } | ForEach-Object { $_.FullName }) }")
+		                   "Where-Object { $_.Name -match 'FFTCalculator|THEMIS|Python' } | ForEach-Object { $_.FullName }) }")
 		s.check('S2: nothing in Program Files', not pf.get('pf'), found=pf.get('pf'))
 		s.check('S2: no Setup or uninstaller window left, no process left from Setup', not [x for x in inv.get('processes') or []
 		        if re.search(r'Setup|unins|_iu', x, re.I)], processes=inv.get('processes'))
@@ -617,23 +616,23 @@ def cmd_run(args):
 		# started WITHOUT -I, as someone might by hand.
 		appdata_site = profile_dir + r'\AppData\Roaming\Python\Python312\site-packages'
 		bogus = R.work + r'\bogus_path'
-		put_text(g, appdata_site + r'\plasmacoop_planted_user_site.py', 'PLANTED = True\n')
+		put_text(g, appdata_site + r'\fftcalculator_planted_user_site.py', 'PLANTED = True\n')
 		put_text(g, appdata_site + r'\numpy\__init__.py', 'raise ImportError("planted numpy in the user site")\n')
-		put_text(g, bogus + r'\plasmacoop_planted_pythonpath.py', 'PLANTED = True\n')
+		put_text(g, bogus + r'\fftcalculator_planted_pythonpath.py', 'PLANTED = True\n')
 		put_text(g, bogus + r'\numpy\__init__.py', 'raise ImportError("planted numpy on PYTHONPATH")\n')
 		hostile = R.py(app, 'installed_probe.py', isolated=False, env={'PYTHONPATH': bogus, 'PYTHONHOME': bogus}, must=False)
 		report['S3']['hostile'] = {k: v for k, v in hostile.items() if k != 'dists'}
 		s.check('S3: without -I, a planted user site-packages and PYTHONPATH/PYTHONHOME are ignored (numpy from the install)',
-		        hostile.get('plasmacoop_planted_user_site') is None and hostile.get('plasmacoop_planted_pythonpath') is None
+		        hostile.get('fftcalculator_planted_user_site') is None and hostile.get('fftcalculator_planted_pythonpath') is None
 		        and (hostile.get('numpy_file') or '').lower().startswith(app.lower()),
-		        user_site=hostile.get('plasmacoop_planted_user_site'), pythonpath=hostile.get('plasmacoop_planted_pythonpath'),
+		        user_site=hostile.get('fftcalculator_planted_user_site'), pythonpath=hostile.get('fftcalculator_planted_pythonpath'),
 		        numpy=hostile.get('numpy_file') or hostile.get('numpy_error'), failed=hostile.get('failed'))
 		g.script(f'Remove-Item -LiteralPath {_ps_quote(profile_dir + chr(92) + "AppData" + chr(92) + "Roaming" + chr(92) + "Python")}, '
 		         f'{_ps_quote(bogus)} -Recurse -Force -ErrorAction SilentlyContinue', timeout=120, host_timeout=240)
 		s.check('S3: no database, archive, CDF or validation file shipped: the install holds none after Setup',
 		        not t.get('suspect'), found=t.get('suspect'))
 		s.check('S3: the data folder holds only what Setup makes (its install ID and an empty pydata\\)',
-		        set(t.get('data') or []) <= {r'\data\.plasmacoop_install_id', r'\data\pydata'}, data=t.get('data'))
+		        set(t.get('data') or []) <= {r'\data\.fftcalculator_install_id', r'\data\pydata'}, data=t.get('data'))
 		s.check('S3: the settings are a fresh file (archive off, as the code\'s default; not the build PC\'s)',
 		        not ((cfg.get('archive') or {}).get('enabled')) and len(t.get('configs') or []) == 1,
 		        archive=cfg.get('archive'), configs=t.get('configs'))
@@ -645,7 +644,7 @@ def cmd_run(args):
 		values = [*json.dumps(cfg, ensure_ascii=False).split('"'), *(v for d in regv.values() for v in d.values())]
 		s.check('S4: settings and registry name only the install\'s own drive (C:)', not drive_letters_in(values, {'C'}),
 		        other=drive_letters_in(values, {'C'}))
-		s.check('S4: no text file of the install names the build PC (E:/PlasmaCoop, its user)', not t.get('text_with_build_pc'),
+		s.check('S4: no text file of the install names the build PC (E:/FFTCalculator, its user)', not t.get('text_with_build_pc'),
 		        found=t.get('text_with_build_pc'))
 
 		# ---------------------------------------------------------------------------------- S5 + S6: locks
@@ -669,20 +668,20 @@ def cmd_run(args):
 			])
 			report['S5S6'] = res
 			w = R.step(res, 'start_lnk')
-			s.check('S5: the Start-menu shortcut runs the install\'s pythonw.exe -I PlasmaCoop.pyw',
+			s.check('S5: the Start-menu shortcut runs the install\'s pythonw.exe -I FFTCalculator.pyw',
 			        (w.get('target') or '').lower() == (app + r'\program\python\pythonw.exe').lower()
-			        and '-I' in (w.get('arguments') or '') and 'PlasmaCoop.pyw' in (w.get('arguments') or ''),
+			        and '-I' in (w.get('arguments') or '') and 'FFTCalculator.pyw' in (w.get('arguments') or ''),
 			        target=w.get('target'), arguments=w.get('arguments'), workdir=w.get('workdir'))
 			s.check(f'S5: opened from the shortcut, the window "{WINDOW_TITLE}" appears (no error box)',
 			        bool(w.get('window')) and not w.get('other_windows'), window=w.get('window'), seconds=w.get('seconds'),
 			        other=w.get('other_windows'), shot=w.get('shot'))
 			a, b = R.step(res, 'silent', 'S5_setup'), R.step(res, 'silent', 'S5_unins')
 			la, lb = R.log('S5_setup.log'), R.log('S5_unins.log')
-			s.check('S5: Setup while the window is open refuses (exit 1): the one lock, another PlasmaCoop program running',
-			        a.get('exit_code') == 1 and 'Refused: Another PlasmaCoop program is running' in la, exit_code=a.get('exit_code'),
+			s.check('S5: Setup while the window is open refuses (exit 1): the one lock, another FFTCalculator program running',
+			        a.get('exit_code') == 1 and 'Refused: Another FFTCalculator program is running' in la, exit_code=a.get('exit_code'),
 			        log=[x for x in la.splitlines() if 'Refused' in x][:2])
-			s.check('S5: the uninstaller while the window is open refuses: the one lock, another PlasmaCoop program running',
-			        'Refused: Another PlasmaCoop program is running' in lb, exit_code=b.get('exit_code'),
+			s.check('S5: the uninstaller while the window is open refuses: the one lock, another FFTCalculator program running',
+			        'Refused: Another FFTCalculator program is running' in lb, exit_code=b.get('exit_code'),
 			        log=[x for x in lb.splitlines() if 'Refused' in x][:2])
 			s.check('S5: the silent runs showed no window', not a.get('inno_windows_left') and not b.get('inno_windows_left'),
 			        left=[a.get('inno_windows_left'), b.get('inno_windows_left')])
@@ -699,21 +698,21 @@ def cmd_run(args):
 			a, b = R.step(res, 'silent', 'S6_setup'), R.step(res, 'silent', 'S6_unins')
 			la, lb = R.log('S6_setup.log'), R.log('S6_unins.log')
 			s.check('S6: Setup while a program uses the database refuses (exit 1): the one lock',
-			        a.get('exit_code') == 1 and 'Refused: Another PlasmaCoop program is running' in la, exit_code=a.get('exit_code'),
+			        a.get('exit_code') == 1 and 'Refused: Another FFTCalculator program is running' in la, exit_code=a.get('exit_code'),
 			        log=[x for x in la.splitlines() if 'Refused' in x][:2])
 			s.check('S6: the uninstaller while a program uses the database refuses: the one lock',
-			        'Refused: Another PlasmaCoop program is running' in lb, exit_code=b.get('exit_code'),
+			        'Refused: Another FFTCalculator program is running' in lb, exit_code=b.get('exit_code'),
 			        log=[x for x in lb.splitlines() if 'Refused' in x][:2])
 			after = state(g)
 			s.check('S5/S6: after the four refusals the install is whole (entry, program\\, uninstaller, settings, shortcuts, key)',
 			        after.get('entry') and after.get('program_exists') and after.get('unins') and after.get('settings_exists')
-			        and after.get('start_menu_lnk') and after.get('hkcu_plasmacoop'), after={k: after.get(k) for k in
-			        ('program_exists', 'unins', 'settings_exists', 'start_menu_lnk', 'desktop_lnk', 'hkcu_plasmacoop')})
+			        and after.get('start_menu_lnk') and after.get('hkcu_fftcalculator'), after={k: after.get(k) for k in
+			        ('program_exists', 'unins', 'settings_exists', 'start_menu_lnk', 'desktop_lnk', 'hkcu_fftcalculator')})
 
 		# ---------------------------------------------------------------------------------- S7: the settings file
 		if want('S7'):
 			say('S7. The settings file: missing, then unreadable')
-			cfgp = app + r'\plasmacoop_config.json'
+			cfgp = app + r'\fftcalculator_config.json'
 			g.script(f'Move-Item -LiteralPath {_ps_quote(cfgp)} -Destination {_ps_quote(R.work + chr(92) + "settings_saved.json")} -Force',
 			         timeout=60, host_timeout=180)
 			res = R.ui('S7a', [
@@ -731,7 +730,7 @@ def cmd_run(args):
 			        probe=sp)
 			s.check('S7: the window saved its settings on close (the file exists again)', sp.get('settings_exists'),
 			        settings=sp.get('settings_path'))
-			put_text(g, cfgp, '{ this is not JSON, PlasmaCoop')
+			put_text(g, cfgp, '{ this is not JSON, FFTCalculator')
 			res = R.ui('S7u', [
 				{'op': 'start_lnk', 'tag': 'S7u', 'lnk': start_lnk, 'app': app, 'title': WINDOW_TITLE, 'shot': 'S7u_window.png'},
 				{'op': 'close_app', 'app': app},
@@ -742,14 +741,14 @@ def cmd_run(args):
 			        window=w.get('window'), other=w.get('other_windows'), close=c)
 			after_app = guest_json(g, f'$r = @{{ t = [IO.File]::ReadAllText({_ps_quote(cfgp)}) }}').get('t') or ''
 			report['S7']['unreadable_after_app'] = after_app[:400]
-			put_text(g, cfgp, '{ this is not JSON, PlasmaCoop')        # Setup's turn: the same unreadable file
+			put_text(g, cfgp, '{ this is not JSON, FFTCalculator')        # Setup's turn: the same unreadable file
 			rc, secs, log = R.setup_silent(setup, 'S7b_reinstall')
 			st7 = state(g)
-			un = guest_json(g, f"$r = @{{ u = @(Get-ChildItem -LiteralPath {_ps_quote(app)} -Force -Filter 'plasmacoop_config.json.unreadable-*' | "
+			un = guest_json(g, f"$r = @{{ u = @(Get-ChildItem -LiteralPath {_ps_quote(app)} -Force -Filter 'fftcalculator_config.json.unreadable-*' | "
 			                   "ForEach-Object { $_.Name + '|' + [IO.File]::ReadAllText($_.FullName) }) }")
 			report['S7']['unreadable'] = {'rc': rc, 'kept': un.get('u'), 'settings': st7.get('settings')}
 			s.check('S7: Setup again over an unreadable settings file: exit 0, the file kept as .unreadable-<time>',
-			        rc == 0 and any(x.endswith('|{ this is not JSON, PlasmaCoop') for x in un.get('u') or []), rc=rc, kept=un.get('u'))
+			        rc == 0 and any(x.endswith('|{ this is not JSON, FFTCalculator') for x in un.get('u') or []), rc=rc, kept=un.get('u'))
 			s.check('S7: ... and a new, valid settings file with the data folder',
 			        (st7.get('settings') or {}).get('data_root') == want_root, settings=st7.get('settings'))
 
@@ -775,9 +774,9 @@ def cmd_run(args):
 			s.check('S9: the default answer kept the database whole (same files and bytes, the planted file, the archive)',
 			        db_after.get('exists') and db_after.get('files') == db_before.get('files') and db_after.get('bytes') == db_before.get('bytes'),
 			        before={k: db_before.get(k) for k in ('files', 'bytes')}, after={k: db_after.get(k) for k in ('files', 'bytes')})
-			s.check('S9: program\\, settings, uninstaller, entry, shortcuts and HKCU\\Software\\PlasmaCoop gone',
+			s.check('S9: program\\, settings, uninstaller, entry, shortcuts and HKCU\\Software\\FFTCalculator gone',
 			        not gone.get('entry') and not gone.get('program_exists') and not gone.get('unins') and not gone.get('settings_exists')
-			        and not gone.get('start_menu_lnk') and not gone.get('desktop_lnk') and not gone.get('hkcu_plasmacoop'),
+			        and not gone.get('start_menu_lnk') and not gone.get('desktop_lnk') and not gone.get('hkcu_fftcalculator'),
 			        left=gone.get('top'))
 			s.check('S9: only the kept database stays in the main folder', set(gone.get('top') or []) == {'data'}, left=gone.get('top'))
 
@@ -789,7 +788,7 @@ def cmd_run(args):
 			s.check(f'S10: {old_v} installs into the default folder and takes up the kept database', rc == 0
 			        and (st.get('entry') or {}).get('version') == old_v and (st.get('settings') or {}).get('data_root') == want_root,
 			        rc=rc, entry=st.get('entry'), data_root=(st.get('settings') or {}).get('data_root'))
-			cfgp = app + r'\plasmacoop_config.json'
+			cfgp = app + r'\fftcalculator_config.json'
 			g.script(f'$p = {_ps_quote(cfgp)}; $j = Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json\r\n'
 			         '$j | Add-Member -NotePropertyName installer_test_marker -NotePropertyValue "kept across the upgrade" -Force\r\n'
 			         '$j.download.concurrent = 3\r\n'
@@ -850,7 +849,7 @@ def cmd_run(args):
 					continue
 				tt = R.tree(where)
 				s.check(f'S8: {folder}: program\\, tmp\\ and the settings there (cache\\ at first start); the database where chosen',
-				        {'program', 'tmp', 'plasmacoop_config.json'} <= set(tt.get('top') or [])
+				        {'program', 'tmp', 'fftcalculator_config.json'} <= set(tt.get('top') or [])
 				        and ('data' in (tt.get('top') or [])) == (dataroot is None)
 				        and cf.get('data_root') == want_db.replace('\\', '/') and cf.get('cdf_dir') == want_db.replace('\\', '/') + '/pydata',
 				        top=tt.get('top'), data_root=cf.get('data_root'), cdf_dir=cf.get('cdf_dir'))
@@ -878,7 +877,7 @@ def cmd_run(args):
 				                        "Where-Object { $_.Name -notmatch '^(System Volume Information|\\$RECYCLE\\.BIN)$' } | ForEach-Object { $_.Name } }) }")
 				s.check(f'S8: {folder}: silent /DELETEDATABASE exit 0; the program folder and the database gone',
 				        rc == 0 and not left_db.get('db') and not left_db.get('app') and not gone.get('entry'), rc=rc, left=left_db)
-				s.check(f'S8: {folder}: nothing of PlasmaCoop\'s left in the folder chosen', not left_db.get('parent'),
+				s.check(f'S8: {folder}: nothing of FFTCalculator\'s left in the folder chosen', not left_db.get('parent'),
 				        holds=left_db.get('parent'))
 				still = guest_json(g, f'$r = @{{ e = (Test-Path -LiteralPath {_ps_quote(folder)}) }}').get('e')
 				if folder.endswith('\\'):
@@ -887,10 +886,10 @@ def cmd_run(args):
 					# Graham, 2026-12-16: "Make the uninstaller delete the folder chosen for install, ONLY if it was
 					# created by the installer". Setup made this one (the VM is fresh), so it goes, once empty.
 					s.check(f'S8: {folder}: Setup made the folder chosen, so the uninstaller removed it (empty)', still is False,
-					        exists=still, made_folder=(rv.get('HKCU:\\Software\\PlasmaCoop') or {}).get('MadeFolder'))
-					s.check(f'S8: {folder}: Setup noted it made the folder (HKCU\\Software\\PlasmaCoop MadeFolder)',
-					        ((rv.get('HKCU:\\Software\\PlasmaCoop') or {}).get('MadeFolder') or '').lower() == folder.lower(),
-					        made_folder=(rv.get('HKCU:\\Software\\PlasmaCoop') or {}).get('MadeFolder'))
+					        exists=still, made_folder=(rv.get('HKCU:\\Software\\FFTCalculator') or {}).get('MadeFolder'))
+					s.check(f'S8: {folder}: Setup noted it made the folder (HKCU\\Software\\FFTCalculator MadeFolder)',
+					        ((rv.get('HKCU:\\Software\\FFTCalculator') or {}).get('MadeFolder') or '').lower() == folder.lower(),
+					        made_folder=(rv.get('HKCU:\\Software\\FFTCalculator') or {}).get('MadeFolder'))
 
 			# ---------------------------------------------------------------------------------- S12: the folder chosen
 			if want('S12'):
@@ -915,7 +914,7 @@ def cmd_run(args):
 					rc, secs, log = R.setup_silent(setup, f'{tag}_install', f'/DIR={folder}')
 					st = state(g)
 					where = (st.get('entry') or {}).get('location')
-					made = (R.reg().get('HKCU:\\Software\\PlasmaCoop') or {}).get('MadeFolder')
+					made = (R.reg().get('HKCU:\\Software\\FFTCalculator') or {}).get('MadeFolder')
 					s.check(f'{tag}: {folder}: installed ({"existing folder" if premade else "a new folder"}), exit 0',
 					        rc == 0 and where == folder + '\\THEMIS-FFT-CALCULATOR', rc=rc, location=where, made_folder=made)
 					if not where:
@@ -939,7 +938,7 @@ def cmd_run(args):
 					         timeout=300, host_timeout=420)
 
 		# ---------------------------------------------------------------------------------- S11: the end
-		say('S11. The end: nothing of PlasmaCoop\'s left')
+		say('S11. The end: nothing of FFTCalculator\'s left')
 		inv1 = inventory(g)
 		report['inventory_after'] = inv1
 		s.check('S11: the global environment (machine and user, PATH included) as before the first install, and Windows\' own',
@@ -950,7 +949,7 @@ def cmd_run(args):
 			ours['named_hits'] = [h for h in ours['named_hits'] if not h.lower().startswith((downloads.lower() + '\\', 'c:\\vmlab-io'))]
 			if not ours['named_hits']:
 				del ours['named_hits']
-		s.check('S11: nothing of PlasmaCoop\'s left: no entry, key, shortcut, process, folder or file named for it '
+		s.check('S11: nothing of FFTCalculator\'s left: no entry, key, shortcut, process, folder or file named for it '
 		        '(the test\'s own C:\\vmlab-io and the Setups in Downloads apart)', not ours, left=ours)
 		s.check('S11: Inno left nothing in %TEMP% (is-*.tmp, _iu*)', not inv1.get('temp_inno'), left=inv1.get('temp_inno'))
 	except Fail as e:
@@ -1139,7 +1138,7 @@ $r = @{{ items = @(if (Test-Path -LiteralPath $c) {{ Get-ChildItem -LiteralPath 
 			say(f'   {secs} s; {n_files} files copied in {copy_s} s; program\\: {rep["before_first_start"]}')
 
 			py = app + r'\program\python\python.exe'
-			launcher = app + r'\program\PlasmaCoop.pyw'
+			launcher = app + r'\program\FFTCalculator.pyw'
 			cwd = app + r'\program\app'
 			runs = []
 

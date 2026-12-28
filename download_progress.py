@@ -139,17 +139,17 @@ class LandingWatcher:
 				done += self._covered(max(stamp for stamp, _size in landed[pair]))
 		total = self.span_min * len(self.pairs)
 		n_files = sum(len(files) for files in landed.values())
-		mb = sum(size for files in landed.values() for _stamp, size in files) / 1e6
+		landed_mb = sum(size for files in landed.values() for _stamp, size in files) / 1e6
 		elapsed = _elapsed(self._clock() - self._t0)
 		if finished:
-			text = f'Download finished: {n_files} file(s), {mb:.1f} MB in {elapsed}'
+			text = f'Download finished: {n_files} file(s), {landed_mb:.1f} MB in {elapsed}'
 		elif active < 0:
 			text = f'Downloading from {self._source}: waiting for the first file ...   {elapsed} elapsed'
 		else:
 			field, probe = self.pairs[active]
 			newest = max(stamp for stamp, _size in landed[(field, probe)])
 			through = max(newest, self.rng.start)
-			text = (f'Downloading from {self._source}: {n_files} file(s), {mb:.1f} MB   '
+			text = (f'Downloading from {self._source}: {n_files} file(s), {landed_mb:.1f} MB   '
 			        f'MMS{probe} {DATA_NAMES[field]} through {ee.label_ts(through)[:16]} UTC   '
 			        f'{elapsed} elapsed')
 		return Progress(done, total, text)

@@ -40,7 +40,7 @@ def test_loaded_copies_are_independent(settings):
 def test_unreadable_file_gives_defaults(tmp_path, monkeypatch, capsys):
 	bad = tmp_path / 'bad.json'
 	bad.write_text('{ not json')
-	monkeypatch.setenv('PLASMACOOP_CONFIG', str(bad))
+	monkeypatch.setenv('FFTCALCULATOR_CONFIG', str(bad))
 	cfg = app_config._read(str(bad))
 	assert cfg == app_config.DEFAULTS
 	assert 'could not be read' in capsys.readouterr().out
@@ -53,9 +53,9 @@ def test_non_object_file_gives_defaults(tmp_path):
 
 
 @apptest.mark.parametrize('given, nt, expected', [
-	('E:/PlasmaCoop/pydata', False, '/mnt/e/PlasmaCoop/pydata'),
+	('E:/FFTCalculator/pydata', False, '/mnt/e/FFTCalculator/pydata'),
 	('D:\\Lab\\x', False, '/mnt/d/Lab/x'),
-	('/mnt/e/PlasmaCoop/pydata', True, 'E:/PlasmaCoop/pydata'),
+	('/mnt/e/FFTCalculator/pydata', True, 'E:/FFTCalculator/pydata'),
 	('/mnt/d', True, 'D:/'),
 	('/home/user/data', False, '/home/user/data'),
 	('relative/path', True, 'relative/path'),
@@ -71,7 +71,7 @@ def test_folders_follow_each_other():
 
 
 def test_neither_folder_set_means_data_beside_the_settings_file(monkeypatch, tmp_path):
-	monkeypatch.setenv('PLASMACOOP_CONFIG', str(tmp_path / 'cfg.json'))
+	monkeypatch.setenv('FFTCALCULATOR_CONFIG', str(tmp_path / 'cfg.json'))
 	same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 	assert same(app_config.data_root({}), str(tmp_path / 'data'))
 	assert same(app_config.cdf_dir({}), str(tmp_path / 'data' / 'pydata'))
@@ -89,8 +89,8 @@ def test_a_missing_drive_is_refused():
 		import string
 		missing = next(c for c in reversed(string.ascii_uppercase) if not os.path.exists(f'{c}:/'))
 		with apptest.raises(OSError, match='is not there'):
-			app_config.require_drive(f'{missing}:/PlasmaCoop/pydata')
+			app_config.require_drive(f'{missing}:/FFTCalculator/pydata')
 	else:
 		with apptest.raises(OSError, match='not mounted'):
-			app_config.require_drive('/mnt/q/PlasmaCoop/pydata')
+			app_config.require_drive('/mnt/q/FFTCalculator/pydata')
 	app_config.require_drive(conftest.CDF_DIR)                # the session's own folder is fine

@@ -163,10 +163,9 @@ class _SdcPacer:
 
 	attach(pickle_root) gives it a memory: {pickle_root}/sdc_pacer.json, holding the
 	gap and the wall-clock time the last call ended. It picks up what an earlier run
-	left there and writes after every call, so reopening the UI or rerunning main.py
-	within the 300 s an earlier 429 asked for still waits. Every failure to read or
-	write that file degrades to "no memory", never an exception: pacing must not stop
-	a download."""
+	left there and writes after every call, so reopening the UI within the 300 s an
+	earlier 429 asked for still waits. Every failure to read or write that file
+	degrades to "no memory", never an exception: pacing must not stop a download."""
 
 	def __init__(self, base_s=SDC_CALL_GAP_S, max_s=SDC_GAP_MAX_S, state_name=PACER_STATE_NAME, label='SDC'):
 		self.base_s = base_s
@@ -306,8 +305,8 @@ def _download_and_report(inst, mode, probe_list, trange, data_dir):
 	  * download_only is set, so pyspedas returns once the files are on disk instead
 	    of loading the whole range into tplot for _do_download's del_data() to throw
 	    away. Which files are downloaded does not change;
-	  * the root level is brought down to WARNING if something set it higher (a
-	    forked child inherits download.py's CRITICAL), so the watcher hears refusals.
+	  * the root level is brought down to WARNING if something set it higher, so the
+	    watcher hears refusals.
 
 	Exit 0 when clean; the _EXIT_ bits otherwise. A missing pyspedas is a refusal: no
 	download can have happened."""
@@ -468,14 +467,14 @@ def _is_rate_limit_page(head):
 	"""True for the SDC's 429 reply saved under a CDF name: not a CDF, readable text,
 	and it says 429.
 
-	The body has only ever been seen as "a ~75-byte HTML page" -- its exact text was
-	never recorded -- so this asks for the two things any 429 page carries, the code
-	or its reason phrase, rather than one exact body. Any other error page (503,
+	Its exact text is not known, only that it is a ~75-byte HTML page, so this asks
+	for the two things any 429 page carries, the code or its reason phrase, rather
+	than one exact body. Any other error page (503,
 	404, ...) is not a rate limit and counts as a failed download."""
 	if head is None or head.startswith(_CDF_MAGIC):
 		return False
 	sample = head[:512]
-	n_printable = sum(32 <= b < 127 or b in (9, 10, 13) for b in sample)     # ASCII text, tab, LF, CR
+	n_printable = sum(32 <= byte < 127 or byte in (9, 10, 13) for byte in sample)     # ASCII text, tab, LF, CR
 	if not sample or n_printable < 0.95 * len(sample):
 		return False
 	text = head.decode('latin-1').lower()
@@ -613,8 +612,9 @@ def _refetch(downloader, inst, mode, waiting, lo, hi, data_dir, result, cancelle
 	calls = [((probe,), min(stamps), max(stamps) + _REFETCH_TAIL) for probe, stamps in sorted(inside.items())]
 	calls.extend(((probe,), stamp, stamp + _REFETCH_TAIL) for probe, stamp in sorted(outside))
 	arrived = {}
-	for probes, t0, t1 in calls:
-		status, call_arrived = _fetch(downloader, inst, mode, probes, t0, t1, data_dir, result, cancelled, log)
+	for probes, start_time, end_time in calls:
+		status, call_arrived = _fetch(downloader, inst, mode, probes, start_time, end_time, data_dir, result, cancelled,
+		                              log)
 		_merge(arrived, call_arrived)
 		if status != OK:
 			return status, arrived

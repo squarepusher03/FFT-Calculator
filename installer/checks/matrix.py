@@ -39,7 +39,7 @@ SILENT = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!deskto
 STAGE = os.path.normpath(os.path.join(make.BUILD_ROOT, 'stage'))
 REAL_TEMP = os.environ.get('TEMP', '')
 VC_REDIST = re.compile(r'^(msvcp|vcruntime|concrt|vcomp|vccorlib|msvcr)\d', re.I)   # not msvcp_win.dll: that is Windows'
-EXTRAS = {'unins000.exe', 'unins000.dat', 'plasmacoop_config.json', 'README.md'}
+EXTRAS = {'unins000.exe', 'unins000.dat', 'fftcalculator_config.json', 'README.md'}
 
 
 # --------------------------------------------------------------------------------------------------- helpers
@@ -71,7 +71,7 @@ def setup_key(p):
 def setups():
 	"""(the newest Setup of the earlier, flat layout, which the upgrade scenario starts from; the newest Setup), in the
 	build's output folder. Not simply the one before the newest: s_upgrade moves the flat layout's settings file."""
-	found = sorted(glob.glob(os.path.join(make.BUILD_ROOT, 'output', 'PlasmaCoop-Setup-*.exe')), key=setup_key)
+	found = sorted(glob.glob(os.path.join(make.BUILD_ROOT, 'output', 'FFTCalculator-Setup-*.exe')), key=setup_key)
 	flat = [p for p in found if setup_key(p) < FLAT_LAYOUT_BEFORE]
 	return (flat[-1] if flat else None), found[-1]
 
@@ -187,7 +187,7 @@ def entry_values():
 
 def data_root_value():
 	try:
-		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\PlasmaCoop') as k:
+		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\FFTCalculator') as k:
 			return winreg.QueryValueEx(k, 'DataRoot')[0]
 	except OSError:
 		return None
@@ -231,7 +231,7 @@ def gone_facts(app, data=None, data_before=None):
 		'left_in_folder': sorted(os.listdir(app))[:20] if os.path.isdir(app) else [],
 		'shortcuts_gone': not lnk.get('start') and not lnk.get('desktop'),
 		'entry_gone': make.installed() is None,
-		'hkcu_gone': not L.hkcu_exists(r'Software\PlasmaCoop'),
+		'hkcu_gone': not L.hkcu_exists(r'Software\FFTCalculator'),
 		'no_process': not L.processes_under(app),
 	}
 	if data is not None:
@@ -354,14 +354,14 @@ def install_checks(m, setup, app, data, version, log, full_hash=False):
 	       bool(L.install_id()) and L.id_in(data) == L.install_id(), registry=L.install_id(), folder=L.id_in(data))
 	m.step('the layout: program\\ (python, app, setup, launcher), settings, README in the main folder',
 	       all(os.path.exists(L.prog(app, *p)) for p in (('python', 'pythonw.exe'), ('app', 'event_ui.py'),
-	                                                       ('setup', 'write_settings.py'), ('PlasmaCoop.pyw',)))
+	                                                       ('setup', 'write_settings.py'), ('FFTCalculator.pyw',)))
 	       and os.path.isfile(L.settings_of(app)) and os.path.isfile(os.path.join(app, 'README.md'))
-	       and not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'PlasmaCoop.pyw')),
+	       and not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'FFTCalculator.pyw')),
 	       top=sorted(os.listdir(app)))
 	lnk = (L.shortcuts() or {}).get('start') or {}
 	m.step('Start-menu shortcut: pythonw, launcher, working dir',
 	       os.path.normcase(lnk.get('target', '')) == os.path.normcase(L.prog(app, 'python', 'pythonw.exe'))
-	       and lnk.get('args', '').strip() == f'-I "{L.prog(app, "PlasmaCoop.pyw")}"'
+	       and lnk.get('args', '').strip() == f'-I "{L.prog(app, "FFTCalculator.pyw")}"'
 	       and os.path.normcase(lnk.get('dir', '')) == os.path.normcase(L.prog(app, 'app')), shortcut=lnk)
 	m.step('no desktop shortcut (task left out)', not (L.shortcuts() or {}).get('desktop'))
 	e = entry_values() or {}
@@ -373,7 +373,7 @@ def install_checks(m, setup, app, data, version, log, full_hash=False):
 	       and e.get('NoModify') == 1 and e.get('NoRepair') == 1,
 	       entry={k: e.get(k) for k in ('DisplayName', 'DisplayVersion', 'Publisher', 'InstallLocation', 'UninstallString',
 	                                    'QuietUninstallString', 'DisplayIcon', 'NoModify', 'NoRepair', 'EstimatedSize')})
-	m.step('HKCU\\Software\\PlasmaCoop DataRoot', data_root_value() == fwd(data), got=data_root_value())
+	m.step('HKCU\\Software\\FFTCalculator DataRoot', data_root_value() == fwd(data), got=data_root_value())
 
 
 def uninstaller_copies():
@@ -435,7 +435,7 @@ def ensure_clean(m, out):
 		ran.append([u, log, p.wait()])
 		make.wait_pids([int(k.split()[0]) for k in make.children_of(p.pid)], 600)
 	time.sleep(2)
-	left = {'installed': (make.installed() or {}).get('location'), 'key': L.hkcu_exists(r'Software\PlasmaCoop'),
+	left = {'installed': (make.installed() or {}).get('location'), 'key': L.hkcu_exists(r'Software\FFTCalculator'),
 	        'shortcuts': {k: v for k, v in (L.shortcuts() or {}).items() if v}}
 	clean = not left['installed'] and not left['key'] and not left['shortcuts']
 	m.step('clean afterwards (nothing installed, no key, no shortcut)', clean, **left, uninstalls_run=ran,
@@ -611,7 +611,7 @@ class Watchdog(threading.Thread):
 
 def footprint():
 	"""What the PC holds outside the test folders that an install could touch: the HKCU keys Python and file types
-	live in, every HKCU line naming PlasmaCoop or the AppId, and the top level of the profile folders."""
+	live in, every HKCU line naming FFTCalculator or the AppId, and the top level of the profile folders."""
 	def dump(root, sub):
 		out = {}
 		try:
@@ -649,7 +649,7 @@ def footprint():
 			if line.startswith('['):
 				key = line.strip()
 			low = line.lower()
-			if 'plasmacoop' in low or guid in low:
+			if 'fftcalculator' in low or guid in low:
 				mention.append(f'{key} {line.strip()[:200]}' if not line.startswith('[') else key)
 	os.remove(tmp)
 	folders = {}
@@ -667,11 +667,11 @@ def footprint_grown(before, after):
 	return {k: sorted(set(after['folders'][k]) - set(before['folders'].get(k, []))) for k in after['folders']}
 
 
-# Windows' own, not PlasmaCoop's: what Windows adds to a new profile on its own clock in its first minutes, seen in the
+# Windows' own, not FFTCalculator's: what Windows adds to a new profile on its own clock in its first minutes, seen in the
 # vmlab win11 run of 2026-12-16. OneDrive's first-run setup made %USERPROFILE%\OneDrive and set HKCU\Environment\OneDrive
 # to it (19:47:52); Windows' contacts and mail store made %LOCALAPPDATA%\Comms (20:03:02). Neither Setup, the uninstaller
 # nor the app names OneDrive or writes HKCU\Environment (Setup's SetEnvironmentVariable is its own process's, for what it
-# starts). They are set aside only while nothing in them names PlasmaCoop and the value points into the profile's own
+# starts). They are set aside only while nothing in them names FFTCalculator and the value points into the profile's own
 # OneDrive folder.
 WINDOWS_FOLDERS = {'USERPROFILE': ('OneDrive',), 'LOCALAPPDATA': ('Comms',)}
 WINDOWS_ENVIRONMENT = ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')
@@ -679,7 +679,7 @@ WINDOWS_ENVIRONMENT = ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')
 
 def windows_own(before, after):
 	"""Windows' first-run items in `after` that `before` lacked: {'environment': {name: value}, 'folders': {(group,
-	name): path}} set aside, and the list of those refused because they name PlasmaCoop or THEMIS (or, for an
+	name): path}} set aside, and the list of those refused because they name FFTCalculator or THEMIS (or, for an
 	Environment value, point outside the profile's OneDrive folder)."""
 	aside, refused = {'environment': {}, 'folders': {}}, []
 	onedrive = os.path.normcase(os.path.join(os.environ.get('USERPROFILE', ''), 'OneDrive'))
@@ -697,7 +697,7 @@ def windows_own(before, after):
 				continue
 			top = os.path.join(os.environ.get(group, ''), n)
 			ours = [os.path.join(d, x) for d, ds, fs in os.walk(top) for x in ds + fs
-			        if 'plasmacoop' in x.lower() or 'themis' in x.lower()]
+			        if 'fftcalculator' in x.lower() or 'themis' in x.lower()]
 			if ours:
 				refused.extend(ours[:5])
 			else:
@@ -751,13 +751,13 @@ def env_changes(before, after):
 
 
 def leftovers(out):
-	"""What says the PC is not clean before a scenario: an install still registered, the PlasmaCoop key, a shortcut,
+	"""What says the PC is not clean before a scenario: an install still registered, the FFTCalculator key, a shortcut,
 	an earlier scenario's program files under `out` (an uninstaller, the program's Python), or a global environment
 	value not as at the run's start. {} when clean."""
 	found = []
 	for pat in ('unins*.exe', os.path.join('program', 'python', 'python.exe')):
 		found += glob.glob(os.path.join(glob.escape(out), '**', pat), recursive=True)
-	left = {'installed': (make.installed() or {}).get('location'), 'key': L.hkcu_exists(r'Software\PlasmaCoop'),
+	left = {'installed': (make.installed() or {}).get('location'), 'key': L.hkcu_exists(r'Software\FFTCalculator'),
 	        'shortcuts': {k: v for k, v in (L.shortcuts() or {}).items() if v}, 'program_files': sorted(found)[:10],
 	        'environment': env_changes(ENV_START, environment()) if ENV_START is not None else {}}
 	return {k: v for k, v in left.items() if v}
@@ -820,7 +820,7 @@ def s_static(m, ctx):
 	bad = [os.path.relpath(os.path.join(d, f), STAGE) for d, _s, fs in os.walk(STAGE) for f in fs
 	       if f.lower().endswith(('.sqlite', '.sqlite-wal', '.cdf'))
 	       or (f.lower().endswith(('.pkl', '.pickle')) and 'site-packages' not in d)     # packages' own test fixtures
-	       or f.lower() in ('plasmacoop_config.json', 'sdc_pacer.json', 'corrupted.txt')]
+	       or f.lower() in ('fftcalculator_config.json', 'sdc_pacer.json', 'corrupted.txt')]
 	m.step('Anti: no database, CDF, pickle or settings file in what ships', not bad, found=bad[:10])
 	sig = subprocess.run(['powershell.exe', '-NoProfile', '-Command', f'(Get-AuthenticodeSignature -LiteralPath $env:F).Status'],
 	                     capture_output=True, text=True, env=dict(os.environ, F=new)).stdout.strip()
@@ -903,7 +903,7 @@ def s_baseline(m, ctx):
 	       rc=rc, data_root_now=cfg.get('data_root'), registry=data_root_value())
 	blocked = os.path.join(out, 'p1 data blocked')
 	os.makedirs(L.db_folder(blocked))
-	with open(os.path.join(L.db_folder(blocked), L.ID_FILE), 'w') as fh:     # a PlasmaCoop database folder (Setup takes it)
+	with open(os.path.join(L.db_folder(blocked), L.ID_FILE), 'w') as fh:     # an FFTCalculator database folder (Setup takes it)
 		fh.write('0' * 32)
 	open(os.path.join(L.db_folder(blocked), 'pydata'), 'w').close()           # a file where the CDF folder must go
 	before_cfg, before_reg = read_settings(app), data_root_value()
@@ -984,7 +984,7 @@ def parity_day(m, app, label, day='2017-03-15'):
 def s_unicode(m, ctx):
 	"""P2: Greek, CJK and an emoji in both folders; the window, the output explorer and a real Run from there."""
 	out, app, data = path_scenario(m, ctx, 'p2', 'p2 Ωμέγα 数据 😀', 'p2 データ 😀 data', keep=True)
-	if os.path.exists(L.prog(app, 'PlasmaCoop.pyw')):
+	if os.path.exists(L.prog(app, 'FFTCalculator.pyw')):
 		parity_day(m, app, 'p2')
 		facts = uninstall_and_measure(m, app)
 		m.step('uninstall: everything gone', facts.get('folder_gone') and facts.get('entry_gone'), **facts)
@@ -1011,7 +1011,7 @@ def s_percent(m, ctx):
 	m.step('data folder named with %TEMP%: installs; settings keep the name literally',
 	       rc == 0 and read_settings(app).get('data_root') == fwd(L.db_folder(data)), rc=rc)
 	if rc == 0:
-		lnk_path = os.path.join(os.environ['APPDATA'], r'Microsoft\Windows\Start Menu\Programs\PlasmaCoop.lnk')
+		lnk_path = os.path.join(os.environ['APPDATA'], r'Microsoft\Windows\Start Menu\Programs\FFTCalculator.lnk')
 		raw = lnk_raw(lnk_path)
 		start = (L.shortcuts() or {}).get('start') or {}
 		literal = os.path.normcase(start.get('target', '')) == os.path.normcase(L.prog(app, 'python', 'pythonw.exe'))
@@ -1074,7 +1074,7 @@ def s_refusals(m, ctx):
 	holds_prog, whole, other_files = "holds the program's folder", 'whole drive', 'for the database'
 	cases = [
 		('foreign program folder', foreign, os.path.join(out, 'd1'), 'already holds other files'),
-		('data on a missing drive', app_ok, bad + r'\nope\PlasmaCoop', no_drive),
+		('data on a missing drive', app_ok, bad + r'\nope\FFTCalculator', no_drive),
 		('database inside program\\', app_ok, L.prog(app_ok, 'data'), inside),
 		('database = program\\', app_ok, L.prog(app_ok), inside),
 		('database inside tmp\\', app_ok, os.path.join(app_ok, 'tmp', 'db'), inside),
@@ -1083,7 +1083,7 @@ def s_refusals(m, ctx):
 		('data not writable', app_ok, locked, unwritable),
 		('program folder with a semicolon', os.path.join(out, 'semi;colon', L.FOLDER), os.path.join(out, 'd5'), 'semicolon'),
 		('program folder with %TEMP%', os.path.join(out, 'pct %TEMP%', L.FOLDER), os.path.join(out, 'd6'), 'percent sign'),
-		('program folder on a missing drive', bad + r'\PlasmaCoop', os.path.join(out, 'd3'), no_drive),
+		('program folder on a missing drive', bad + r'\FFTCalculator', os.path.join(out, 'd3'), no_drive),
 		('database inside program\\, other letter case', app_ok, os.path.join(app_ok.upper(), 'PROGRAM', 'Data'), inside),
 		('database inside program\\, forward slashes', app_ok, fwd(L.prog(app_ok, 'data')), inside),
 		('database inside program\\, through ..', app_ok, os.path.join(out, 'app', 'x', '..', L.FOLDER, 'program', 'd'), inside),
@@ -1099,7 +1099,7 @@ def s_refusals(m, ctx):
 			e_before = sorted(os.listdir(drive))
 			log = os.path.join(out, name.replace('\\', '').replace('/', '').replace(' ', '_') + '.log')   # a file, not a folder
 			rc = run_setup(ctx['new'], f'/DIR={d}', f'/DATAROOT={root}', log=log, cwd=out)
-			nothing = make.installed() is None and not os.path.exists(L.prog(app_ok, 'PlasmaCoop.pyw')) \
+			nothing = make.installed() is None and not os.path.exists(L.prog(app_ok, 'FFTCalculator.pyw')) \
 				and sorted(os.listdir(drive)) == e_before and not os.path.exists(os.path.join(out, 'relative')) \
 				and not os.path.exists(os.path.join(out, 'semi;colon', L.FOLDER, 'program')) \
 				and not os.path.exists(os.path.join(out, 'pct %TEMP%', L.FOLDER, 'program'))
@@ -1127,7 +1127,7 @@ def s_refusals(m, ctx):
 			if os.path.isdir(app_ok):
 				shutil.rmtree(app_ok)                      # the next case starts from no folder
 		m.step('the file stayed a file', os.path.isfile(a_file))
-		left = [p for p in glob.glob(os.path.join(glob.escape(out), '**', '.plasmacoop_write_test'), recursive=True)]
+		left = [p for p in glob.glob(os.path.join(glob.escape(out), '**', '.fftcalculator_write_test'), recursive=True)]
 		m.step('no write-test file left anywhere', not left, left=left)
 		made = [p for p in ('d1', 'd2', 'd3') if os.path.exists(os.path.join(out, p))]
 		m.note(f'data folders created by a refused Setup (the data page made them before the program folder was '
@@ -1172,7 +1172,7 @@ def s_upgrade(m, ctx):
 	m.step(f'install {ctx["old_version"]}', rc == 0, rc=rc)
 	if rc != 0:
 		return
-	legacy_settings = os.path.join(app, 'app', 'plasmacoop_config.json')     # the earlier layout kept it in app\\
+	legacy_settings = os.path.join(app, 'app', 'fftcalculator_config.json')     # the earlier layout kept it in app\\
 	with open(legacy_settings, encoding='utf-8') as fh:
 		cfg = json.load(fh)
 	cfg['archive'] = {'enabled': True, 'delete_cdfs': False, 'verify_each_request': True, 'verify_on_launch': False}
@@ -1195,7 +1195,7 @@ def s_upgrade(m, ctx):
 	m.step('upgrade keeps every setting, unknown ones too (the file moved up to the main folder)',
 	       os.path.isfile(L.settings_of(app)) and read_settings(app) == cfg)
 	m.step('upgrade from the flat layout: python\\, app\\, setup\\ and the launcher gone from the main folder',
-	       not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'PlasmaCoop.pyw')),
+	       not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'FFTCalculator.pyw')),
 	       top=sorted(os.listdir(app)))
 	m.step('upgrade removes the older version\'s stale files', not any(os.path.exists(p) for p in stale),
 	       left=[p for p in stale if os.path.exists(p)])
@@ -1223,7 +1223,7 @@ def s_upgrade(m, ctx):
 	missing, differ, _x = compare_with_stage(app, False)
 	m.step('Setup again after that: the flat items gone, the install whole, the settings as they were', rc == 0
 	       and not missing and not differ and read_settings(app) == cfg
-	       and not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'PlasmaCoop.pyw')),
+	       and not any(os.path.exists(os.path.join(app, x)) for x in ('python', 'app', 'setup', 'FFTCalculator.pyw')),
 	       rc=rc, top=sorted(os.listdir(app)), missing=missing[:5], differ=differ[:5])
 	# The guard in this build: an install marked newer than this Setup.
 	with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf'{make.UNINSTALL_KEY}\{make.app_id()}_is1', 0, winreg.KEY_SET_VALUE) as k:
@@ -1241,7 +1241,7 @@ def s_upgrade(m, ctx):
 	second = os.path.join(out, 'second folder', L.FOLDER)
 	rc = run_setup(ctx['new'], f'/DIR={second}', log=os.path.join(out, 'second.log'))
 	info = make.installed() or {}
-	first_left = os.path.exists(L.prog(app, 'PlasmaCoop.pyw'))
+	first_left = os.path.exists(L.prog(app, 'FFTCalculator.pyw'))
 	said = refusal_reason(os.path.join(out, 'second.log'))
 	m.step('install into a second folder while installed: refused ("already installed"), the first still registered and whole',
 	       rc != 0 and first_left and os.path.normcase(info.get('location', '')) == os.path.normcase(app)
@@ -1281,7 +1281,7 @@ def s_partial(m, ctx):
 	m.step('folder deleted by hand: the entry is now stale', make.installed() is not None)
 	rc = run_setup(ctx['new'], f'/DIR={app}', f'/DATAROOT={data}', log=os.path.join(out, 'over_stale.log'))
 	info = make.installed() or {}
-	m.step('Setup over a stale entry installs again', rc == 0 and os.path.exists(L.prog(app, 'PlasmaCoop.pyw')),
+	m.step('Setup over a stale entry installs again', rc == 0 and os.path.exists(L.prog(app, 'FFTCalculator.pyw')),
 	       rc=rc, location=info.get('location'))
 	shutil.rmtree(app)                                  # stale again, for make uninstall
 	import io
@@ -1295,7 +1295,7 @@ def s_partial(m, ctx):
 		urc, crashed = None, traceback.format_exc()[-600:]
 	lnk = L.shortcuts() or {}
 	m.step('make uninstall on a stale entry: no traceback; entry, key and shortcuts removed', crashed is None and urc == 0
-	       and make.installed() is None and not L.hkcu_exists(r'Software\PlasmaCoop') and not any(lnk.values()),
+	       and make.installed() is None and not L.hkcu_exists(r'Software\FFTCalculator') and not any(lnk.values()),
 	       rc=urc, said=buf.getvalue().strip()[-400:], crash=crashed)
 
 
@@ -1391,7 +1391,7 @@ def s_killed(m, ctx):
 	p = subprocess.Popen([ctx['new'], *SILENT, f'/DIR={first}', f'/DATAROOT={first_data}', f'/LOG={log}'])
 	secs = kill_after_files(p, log, 3000)
 	m.step('Setup killed partway through a first install (nothing registered, no launcher)', secs is not None
-	       and make.installed() is None and not os.path.exists(L.prog(first, 'PlasmaCoop.pyw')), seconds=secs,
+	       and make.installed() is None and not os.path.exists(L.prog(first, 'FFTCalculator.pyw')), seconds=secs,
 	       files=sum(len(f) for _r, _d, f in os.walk(first)))
 	log = os.path.join(out, 'repair_first.log')
 	rc = run_setup(ctx['new'], f'/DIR={first}', f'/DATAROOT={first_data}', log=log)
@@ -1453,7 +1453,7 @@ def s_uninstall_killed(m, ctx):
 		# uninstaller's _unins.tmp copy is found first (a process snapshot, milliseconds: PowerShell took as long as the
 		# uninstall, 2026-12-18), and the kill comes as soon as the first of the 40 has stayed gone for 0.2 s. Before
 		# deleting anything the uninstaller renames each top-level item and puts it straight back (the in-use check,
-		# CanRename in PlasmaCoop.iss), so a sample missing for an instant is not yet deleted: on 2026-12-19 both kills
+		# CanRename in FFTCalculator.iss), so a sample missing for an instant is not yet deleted: on 2026-12-19 both kills
 		# fired on that blink, with all 6,729 files still there.
 		with open(install_log, encoding='utf-8', errors='replace') as fh:
 			dests = [ln.split('Dest filename: ', 1)[1].strip() for ln in fh if 'Dest filename: ' in ln]
@@ -1591,7 +1591,7 @@ def s_layout(m, ctx):
 	rc = run_setup(ctx['new'], *quiet, no_readme, f'/DIR={chosen}', log=os.path.join(out, 'named.log'), silent=False)
 	cfg = read_settings(app) if rc == 0 else {}
 	m.step('a folder named otherwise: installed into <it>\\THEMIS-FFT-CALCULATOR', rc == 0
-		   and location() == os.path.normcase(app) and os.path.isfile(L.prog(app, 'PlasmaCoop.pyw')),
+		   and location() == os.path.normcase(app) and os.path.isfile(L.prog(app, 'FFTCalculator.pyw')),
 		   rc=rc, location=(make.installed() or {}).get('location'))
 	if rc != 0:
 		return
@@ -1683,7 +1683,7 @@ def s_layout(m, ctx):
 			rc = run_setup(ctx['new'], f'/DIR={letter}\\', log=os.path.join(out, 'drive_root.log'))
 			m.step(f'a whole drive ({letter}\\): installed into {letter}\\THEMIS-FFT-CALCULATOR', rc == 0
 				   and location() == os.path.normcase(f'{letter}\\{L.FOLDER}')
-				   and os.path.isfile(L.prog(os.path.join(root, L.FOLDER), 'PlasmaCoop.pyw')), rc=rc, location=location())
+				   and os.path.isfile(L.prog(os.path.join(root, L.FOLDER), 'FFTCalculator.pyw')), rc=rc, location=location())
 			if make.installed():
 				facts = uninstall('/DELETEDATABASE')
 				m.step('and it uninstalls, leaving the drive as it was', facts.get('entry_gone') and os.listdir(root) == [],
@@ -1876,7 +1876,7 @@ def _main(argv, sess):
 		# A scenario starts only on a clean PC: one run on an earlier scenario's leftovers would pass or fail for them.
 		# (Upgrades and reinstalls put their earlier version in place themselves, inside the scenario.)
 		left = leftovers(out)
-		m.step('clean before it starts: nothing installed or registered, no PlasmaCoop key, shortcut or program file, '
+		m.step('clean before it starts: nothing installed or registered, no FFTCalculator key, shortcut or program file, '
 		       'the global environment (PATH included) as at the run\'s start' + ('' if not left else
 		       ' -- NOT clean, so the scenario did not run'), not left, **left)
 		if left:
@@ -1917,7 +1917,7 @@ def _main(argv, sess):
 	if aside['environment'] or aside['folders']:
 		m.note("set aside as Windows' own (its first-run setup of the profile, made while the tests ran)",
 		       environment=aside['environment'], folders=sorted(aside['folders'].values()))
-	m.step('Anti: nothing of PlasmaCoop in what Windows added meanwhile (OneDrive, Comms)', not refused, found=refused)
+	m.step('Anti: nothing of FFTCalculator in what Windows added meanwhile (OneDrive, Comms)', not refused, found=refused)
 
 	def keys_of(fp):
 		k = dict(fp['keys'])
@@ -1931,11 +1931,11 @@ def _main(argv, sess):
 	# Ours: our own keys. Windows' records of the installs (AppListBackup: an entry per install, update and uninstall of
 	# any app; MuiCache, UserAssist) belong to Windows and stay, as for every program.
 	key_of = lambda x: x.split(']')[0].lower()
-	ours = [x for x in new_mentions if key_of(x).endswith((r'\software\plasmacoop', f'\\uninstall\\{make.app_id().lower()}_is1'))
-	        or '\\software\\plasmacoop\\' in key_of(x)]
-	m.step('Anti: no PlasmaCoop key or uninstall entry left in HKCU', not ours, ours=ours[:10])
+	ours = [x for x in new_mentions if key_of(x).endswith((r'\software\fftcalculator', f'\\uninstall\\{make.app_id().lower()}_is1'))
+	        or '\\software\\fftcalculator\\' in key_of(x)]
+	m.step('Anti: no FFTCalculator key or uninstall entry left in HKCU', not ours, ours=ours[:10])
 	if new_mentions:
-		m.note('new HKCU lines naming PlasmaCoop (Windows\' own records of programs run)', lines=new_mentions[:15])
+		m.note('new HKCU lines naming FFTCalculator (Windows\' own records of programs run)', lines=new_mentions[:15])
 	grown = footprint_grown(before, after)
 	windows = set(aside['folders'])
 	old_left = ctx.get('old_left') or {}

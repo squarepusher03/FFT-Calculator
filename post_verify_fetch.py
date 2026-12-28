@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 LIST_URL = 'https://cdaweb.gsfc.nasa.gov/WS/cdasr/1/dataviews/sp_phys/datasets/{ds}/orig_data/{t0},{t1}'
-USER_AGENT = 'plasmacoop-post-verify'
+USER_AGENT = 'fftcalculator-post-verify'
 CDF_MAGIC = b'\xcd\xf3\x00\x01'
 ATTEMPTS = 4
 RETRY_WAIT_S = 10

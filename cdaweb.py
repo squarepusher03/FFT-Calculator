@@ -92,7 +92,7 @@ def listing_window(t0, t1):
 def select(listed, t0):
 	"""mms_files_in_interval: from the last file stamped before t0 to the end of the listing."""
 	listed = sorted(listed)
-	idx = bisect_left([f.stamp for f in listed], t0.replace(microsecond=0))
+	idx = bisect_left([listed_file.stamp for listed_file in listed], t0.replace(microsecond=0))
 	return listed[max(idx - 1, 0):]
 
 
@@ -298,7 +298,7 @@ def download(inst, mode, probes, t0, t1, data_dir, *, concurrent=None, cancelled
 			continue
 		for folder in {os.path.dirname(path) for _listed_file, path in to_fetch}:
 			_sweep_stale_parts(folder)
-		total_bytes = sum(f.size for f, _path in to_fetch)
+		total_bytes = sum(queued.size for queued, _path in to_fetch)
 		log(f'Downloading {len(to_fetch)} {inst.upper()} file(s) for MMS{probe} from CDAWeb, '
 		    f'{total_bytes / 1e6:.0f} MB, {min(concurrent, len(to_fetch))} at a time ...')
 		stop = threading.Event()             # set by a rate limit or a cancel: no download starts after it

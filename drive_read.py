@@ -101,13 +101,13 @@ class DriveFile:
 def _varint(b, i):
 	"""(value, next index) of the varint at b[i]: 7 bits a byte, the high bit set on all but the last; a ninth byte
 	gives all 8 of its bits."""
-	v = 0
+	value = 0
 	for k in range(8):
-		c = b[i + k]
-		v = (v << 7) | (c & 0x7F)
-		if c < 0x80:
-			return v, i + k + 1
-	return (v << 8) | b[i + 8], i + 9
+		byte = b[i + k]
+		value = (value << 7) | (byte & 0x7F)
+		if byte < 0x80:
+			return value, i + k + 1
+	return (value << 8) | b[i + 8], i + 9
 
 
 def _u16(b, i):
@@ -144,10 +144,10 @@ def _record(payload):
 	column), then the values. Serial types: 0 NULL; 1-6 big-endian signed ints of 1, 2, 3, 4, 6 or 8 bytes; 7 a
 	big-endian float64; 8 and 9 the integers 0 and 1; even N >= 12 a blob of (N - 12) / 2 bytes; odd N >= 13 UTF-8
 	text of (N - 13) / 2 bytes."""
-	header_end, at = _varint(payload, 0)
+	header_end, offset = _varint(payload, 0)
 	serial_types = []
-	while at < header_end:
-		serial_type, at = _varint(payload, at)
+	while offset < header_end:
+		serial_type, offset = _varint(payload, offset)
 		serial_types.append(serial_type)
 	values, value_at = [], header_end
 	for serial_type in serial_types:

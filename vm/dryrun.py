@@ -1,7 +1,7 @@
-"""A dry run of PlasmaCoop in a vmlab Windows VM, as a user would do it: install with the newest Setup (silently, to
+"""A dry run of FFTCalculator in a vmlab Windows VM, as a user would do it: install with the newest Setup (silently, to
 Setup's own default folder), do FFT work in the installed app, uninstall; every step checked inside the VM.
 
-  vm/vmlab-dryrun win11 [--day 2017-03-15 ...] [--dir Q:\\PlasmaCoop] [--no-reset] [--keep]
+  vm/vmlab-dryrun win11 [--day 2017-03-15 ...] [--dir Q:\\FFTCalculator] [--no-reset] [--keep]
                                                                          (WSL; in cmd: vm\\vmlab-dryrun.cmd)
 
   1. reset    the VM back to its clean 'base' snapshot (--no-reset: as it is, started)
@@ -75,15 +75,15 @@ if ($e) {{ $r.entry = @{{ location = "$($e.InstallLocation)".TrimEnd('\\'); unin
 $app = {_ps_quote(app or '')}
 if (-not $app -and $r.entry) {{ $app = $r.entry.location }}
 $r.app = $app
-$r.hkcu_plasmacoop = Test-Path 'HKCU:\\Software\\PlasmaCoop'
-if (Test-Path 'HKCU:\\Software\\PlasmaCoop') {{ $r.data_root_reg = (Get-ItemProperty 'HKCU:\\Software\\PlasmaCoop').DataRoot }}
+$r.hkcu_fftcalculator = Test-Path 'HKCU:\\Software\\FFTCalculator'
+if (Test-Path 'HKCU:\\Software\\FFTCalculator') {{ $r.data_root_reg = (Get-ItemProperty 'HKCU:\\Software\\FFTCalculator').DataRoot }}
 if ($app) {{
   $r.app_exists = Test-Path -LiteralPath $app
   $r.pythonw = Test-Path -LiteralPath (Join-Path $app 'program\\python\\pythonw.exe')
-  $r.launcher = Test-Path -LiteralPath (Join-Path $app 'program\\PlasmaCoop.pyw')
+  $r.launcher = Test-Path -LiteralPath (Join-Path $app 'program\\FFTCalculator.pyw')
   $r.program_exists = Test-Path -LiteralPath (Join-Path $app 'program')
   $r.unins = Test-Path -LiteralPath (Join-Path $app 'unins000.exe')
-  $cfg = Join-Path $app 'plasmacoop_config.json'
+  $cfg = Join-Path $app 'fftcalculator_config.json'
   $r.settings_exists = Test-Path -LiteralPath $cfg
   if ($r.settings_exists) {{ $r.settings = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json }}
   $r.data_exists = Test-Path -LiteralPath (Join-Path $app 'data')
@@ -91,8 +91,8 @@ if ($app) {{
   $r.processes = @(Get-CimInstance Win32_Process | Where-Object {{ $_.ExecutablePath -and
                    $_.ExecutablePath.StartsWith($app, 'OrdinalIgnoreCase') }} | ForEach-Object {{ "$($_.ProcessId) $($_.ExecutablePath)" }})
 }}
-$sm = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\PlasmaCoop.lnk'
-$dt = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PlasmaCoop.lnk'
+$sm = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\FFTCalculator.lnk'
+$dt = Join-Path ([Environment]::GetFolderPath('Desktop')) 'FFTCalculator.lnk'
 $r.start_menu_lnk = Test-Path -LiteralPath $sm
 $r.desktop_lnk = Test-Path -LiteralPath $dt
 $r.user = [Environment]::UserName
@@ -167,13 +167,13 @@ def main(argv):
 	ap.add_argument('--dir', help='install into this folder in the VM (Setup /DIR=...) instead of Setup\'s default')
 	ap.add_argument('--baseline', help=f'the FFT output to compare with (<folder>\\<day>\\...); default '
 	                                   f'<data home>\\{REFERENCE}')
-	ap.add_argument('--setup', help='this PlasmaCoop-Setup-*.exe (on this PC) instead of the newest build')
+	ap.add_argument('--setup', help='this FFTCalculator-Setup-*.exe (on this PC) instead of the newest build')
 	ap.add_argument('--lab')
 	args = ap.parse_args(argv)
 	days = args.day or ['2017-03-15']
 	lab, p = vmlab.find_lab(args.lab), vmlab.profile(args.profile)
 	if p['os'] != 'windows':
-		raise Fail('PlasmaCoop\'s Setup is Windows-only: a dry run needs a Windows profile.')
+		raise Fail('FFTCalculator\'s Setup is Windows-only: a dry run needs a Windows profile.')
 	make = vmlab._installer_make()
 	baseline = args.baseline or os.path.join(make.DATA_HOME, REFERENCE)
 	for d in days:
@@ -190,7 +190,7 @@ def main(argv):
 		say(f'1. {"Starting" if args.no_reset else "Resetting"} {vmlab.vm_name(p)}...')
 		g = vmlab.bring_up(lab, p) if args.no_reset else vmlab.reset(lab, p)
 		before = state(g)
-		s.check('reset: nothing installed', before.get('entry') is None and not before.get('hkcu_plasmacoop'),
+		s.check('reset: nothing installed', before.get('entry') is None and not before.get('hkcu_fftcalculator'),
 		        user=before.get('user'), profile=before.get('profile'))
 		iso = isolation(g)
 		report['isolation'] = iso
@@ -248,12 +248,12 @@ def main(argv):
 		report['probes'] = probes
 		say(f'4. FFT work: {", ".join(days)}, MMS{",".join(map(str, probes))}, in the installed app '
 		    '(downloads from CDAWeb inside the VM)...')
-		out = after['profile'] + r'\Documents\PlasmaCoop dry run'
+		out = after['profile'] + r'\Documents\FFTCalculator dry run'
 		py = app + r'\program\python\python.exe'
 		rc, secs = run_desktop(g, [py, '-I', '-X', 'utf8', work + r'\fft_dryrun.py', app, out,
 		                           '--probes=' + ','.join(map(str, probes)), *days], timeout=6 * 3600)
 		g.pull(out, os.path.join(dest, 'fft'))
-		with open(os.path.join(dest, 'fft', 'PlasmaCoop dry run', 'report.json'), encoding='utf-8') as fh:
+		with open(os.path.join(dest, 'fft', 'FFTCalculator dry run', 'report.json'), encoding='utf-8') as fh:
 			fft = json.load(fh)
 		report['fft'] = {k: v for k, v in fft.items() if k != 'days'} | {'days': fft.get('days'), 'rc': rc, 'seconds': secs}
 		s.check('fft: ran under the installed Python, app code from the install', fft.get('app_code_from_install'),
@@ -263,7 +263,7 @@ def main(argv):
 		        megabytes=round(dl / 1e6, 1), cdf_dir=fft.get('cdf_dir'))
 		ev = sum((d.get('events') or 0) for d in (fft.get('days') or {}).values())
 		s.check('fft: events found', ev > 0, events=ev)
-		c = report['compare'] = compare(baseline, os.path.join(dest, 'fft', 'PlasmaCoop dry run', 'run'), days)
+		c = report['compare'] = compare(baseline, os.path.join(dest, 'fft', 'FFTCalculator dry run', 'run'), days)
 		s.check(f'fft: every output file byte-identical to {os.path.basename(baseline.rstrip(os.sep))} (compared '
 		        'on this PC)', c['all_equal'],
 		        equal=f'{c["equal"]} of {c["baseline_files"]}', differ=c['differ'], only_baseline=c['only_baseline'],
@@ -289,7 +289,7 @@ def main(argv):
 		s.check('uninstall: uninstall entry gone', gone.get('entry') is None)
 		s.check('uninstall: program\\ and unins000.exe gone', not gone.get('program_exists') and not gone.get('unins'),
 		        left=gone.get('top'))
-		s.check('uninstall: HKCU\\Software\\PlasmaCoop gone', not gone.get('hkcu_plasmacoop'))
+		s.check('uninstall: HKCU\\Software\\FFTCalculator gone', not gone.get('hkcu_fftcalculator'))
 		s.check('uninstall: shortcuts gone', not gone.get('start_menu_lnk') and not gone.get('desktop_lnk'))
 		s.check('uninstall: no process left from the install folder', not gone.get('processes'), left=gone.get('processes'))
 		s.check('uninstall: the database (data\\) kept, as a plain uninstall does', gone.get('data_exists'),

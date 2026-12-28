@@ -63,7 +63,7 @@ def field_burst(key, burst=None):
 		burst = B_BURST if field == 'B' else E_BURST
 	if burst not in FIELD_BURST_OPTIONS[field]:
 		raise ValueError(f'{field} has no {burst.name} mode; its only options: '
-		                 f'{", ".join(b.name for b in FIELD_BURST_OPTIONS[field])}')
+		                 f'{", ".join(option.name for option in FIELD_BURST_OPTIONS[field])}')
 	if field == 'B':
 		return 'scm', burst.mode, int(burst.value)
 	return 'edp', 'dce', int(burst.value)

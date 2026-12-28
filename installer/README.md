@@ -1,6 +1,6 @@
-# PlasmaCoop installer
+# FFTCalculator installer
 
-`PlasmaCoop-Setup-<version>.exe` installs the event window on any 64-bit Windows 10/11 PC. It needs no Python, no
+`FFTCalculator-Setup-<version>.exe` installs the event window on any 64-bit Windows 10/11 PC. It needs no Python, no
 internet and no admin rights. It carries its own Python and every package, at the exact versions the development
 venv runs.
 
@@ -13,7 +13,7 @@ From the repo folder in WSL (or Git Bash): `make <target>`. In cmd or PowerShell
 | Command | What it does |
 |---|---|
 | `make` | Lists the commands. |
-| `make installer` | Builds `<data>/installer_build/output/PlasmaCoop-Setup-<yyyy.mm.dd>.exe` (all of "Build" below). `<data>` is the folder above `cdf_dir` in the repo's settings file (`E:/PlasmaCoop` on Graham's PC); no drive is written into the tooling. |
+| `make installer` | Builds `<data>/installer_build/output/FFTCalculator-Setup-<yyyy.mm.dd>.exe` (all of "Build" below). `<data>` is the folder above `cdf_dir` in the repo's settings file (`E:/FFTCalculator` on Graham's PC); no drive is written into the tooling. |
 | `make install` | Opens the newest Setup's wizard: a first install, or an upgrade of the one you have. |
 | `make uninstall` | Runs the installed copy's own uninstaller and waits until it has finished. It asks about the database; No (the default) keeps it. |
 | `make check` | Proves the newest Setup end to end in a fresh test folder, then removes it (see below). About 6 minutes. |
@@ -34,14 +34,14 @@ From the repo folder in WSL (or Git Bash): `make <target>`. In cmd or PowerShell
 - A reinstall keeps the settings file.
 - The uninstall (silent, so the database stays) leaves the database folder untouched and no process running.
 
-The PlasmaCoop window and its desktop icon appear for a few seconds during the run.
+The FFTCalculator window and its desktop icon appear for a few seconds during the run.
 
-The test copy has the same AppId as a real install. It writes `HKCU\Software\PlasmaCoop` and the PlasmaCoop shortcuts,
+The test copy has the same AppId as a real install. It writes `HKCU\Software\FFTCalculator` and the FFTCalculator shortcuts,
 and removes them all when it uninstalls. So `make check` won't run while any of these exist for your user:
 - an install, which it would take over. Run `make uninstall` first; a test copy left by an interrupted check is named
   as one;
-- a leftover `HKCU\Software\PlasmaCoop` key;
-- a leftover PlasmaCoop shortcut.
+- a leftover `HKCU\Software\FFTCalculator` key;
+- a leftover FFTCalculator shortcut.
 
 If a step fails, the test copy is uninstalled anyway.
 
@@ -91,16 +91,16 @@ Leave the PC alone while it runs: clicks or keys go to its windows.
 then requires the uninstall entry and `unins000.exe` to be gone. It never waits by name on `unins000.exe`, which every
 Inno-installed app has. Then it reports what is really on disk:
 - the folder gone;
-- or the files still in it that PlasmaCoop did not install: the user's own, or a program still using the folder.
+- or the files still in it that FFTCalculator did not install: the user's own, or a program still using the folder.
 
 **The folder chosen for the program** (2026-12-16, Graham: "Make the uninstaller delete the folder chosen for install,
 ONLY if it was created by the installer"): when it did not exist, Setup notes the top folder it makes
-(`HKCU\Software\PlasmaCoop` `MadeFolder`), and the uninstaller removes it, and any folder below it on the way to
+(`HKCU\Software\FFTCalculator` `MadeFolder`), and the uninstaller removes it, and any folder below it on the way to
 `THEMIS-FFT-CALCULATOR`, each only once empty. An existing folder is never removed; a kept database or a file of the
 user's keeps the folder that holds it. An upgrade keeps the first install's note.
 
 If the program folder was deleted by hand (so the registered uninstaller is gone), `make uninstall` removes what
-still points there: the uninstall entry, `HKCU\Software\PlasmaCoop`, and the shortcuts into that folder.
+still points there: the uninstall entry, `HKCU\Software\FFTCalculator`, and the shortcuts into that folder.
 
 ## What an install puts where
 
@@ -112,14 +112,14 @@ the installer or what it installs.
 
 | Where | What |
 |---|---|
-| `THEMIS-FFT-CALCULATOR\program\` (default under Windows' per-user programs folder, `%LOCALAPPDATA%\Programs`) | What never changes after an install: `python\` (python.org's Python 3.12.10 plus the 25 packages of `requirements.lock.txt`, with their DLLs), `app\` (the app's own `.py` files), `setup\write_settings.py`, and the launcher `PlasmaCoop.pyw`. An upgrade replaces it whole; the uninstaller removes it. |
+| `THEMIS-FFT-CALCULATOR\program\` (default under Windows' per-user programs folder, `%LOCALAPPDATA%\Programs`) | What never changes after an install: `python\` (python.org's Python 3.12.10 plus the 25 packages of `requirements.lock.txt`, with their DLLs), `app\` (the app's own `.py` files), `setup\write_settings.py`, and the launcher `FFTCalculator.pyw`. An upgrade replaces it whole; the uninstaller removes it. |
 | `THEMIS-FFT-CALCULATOR\data\`, or the database folder chosen in the wizard (optional; `/DATAROOT`) | The database: written into the settings as `data_root`. CDFs go to `<data_root>/pydata` (`cdf_dir`), with the archive `mms_preprocessed.sqlite` there too; FFT scratch, manifests, sidecars and the validation registry go under `data_root`. The default is `data\` inside the main folder, or the folder an earlier install chose. |
-| `THEMIS-FFT-CALCULATOR\plasmacoop_config.json` | The settings file, outside `program\` so an upgrade keeps it (the launcher points the app at it with `PLASMACOOP_CONFIG`). An install of the earlier, flat layout has its settings moved up here and its old folders removed. |
+| `THEMIS-FFT-CALCULATOR\fftcalculator_config.json` | The settings file, outside `program\` so an upgrade keeps it (the launcher points the app at it with `FFTCALCULATOR_CONFIG`). An install of the earlier, flat layout has its settings moved up here and its old folders removed. |
 | `THEMIS-FFT-CALCULATOR\tmp\` and `cache\` | Every temporary file, on the drive the app was installed to: the launcher sets `TMPDIR`, `TEMP` and `TMP` to `tmp\` (Python's tempfile, SQLite's and Qt's temporary files, the FFT workers, the output explorer and the verifier all follow), and Setup does the same for its settings step. `cache\` (made by the launcher at the first start, not by Setup) holds what matplotlib (`MPLCONFIGDIR`), and spacepy (`SPACEPY`) and astropy (`XDG_CONFIG_HOME`/`XDG_CACHE_HOME`) where installed, would otherwise write into the user's profile (`~\.matplotlib`, `~\.spacepy`, `~\.astropy`, measured) and leave there after an uninstall. The uninstaller removes both; a reinstall empties `tmp\`. |
 | `THEMIS-FFT-CALCULATOR\README.md` | The repo's README, when its box is ticked (it is by default; `/MERGETASKS=!readme` leaves it out). Unticking it on a reinstall removes it. |
 | `THEMIS-FFT-CALCULATOR\unins000.exe`, `.dat` | The uninstaller. |
-| Start menu, and optionally the desktop | A **PlasmaCoop** shortcut: `pythonw.exe PlasmaCoop.pyw` in `program\`. If the window cannot start, a message box shows why, and the traceback goes to `startup-error.log` in the main folder. |
-| `HKCU\Software\PlasmaCoop` | `DataRoot`, so a reinstall offers the same database folder (and the uninstaller knows it). Plus the usual uninstall entry in *Apps & features*. |
+| Start menu, and optionally the desktop | An **FFTCalculator** shortcut: `pythonw.exe FFTCalculator.pyw` in `program\`. If the window cannot start, a message box shows why, and the traceback goes to `startup-error.log` in the main folder. |
+| `HKCU\Software\FFTCalculator` | `DataRoot`, so a reinstall offers the same database folder (and the uninstaller knows it). Plus the usual uninstall entry in *Apps & features*. |
 
 **Temporary files Setup cannot move.** Inno Setup's loader unpacks itself (about 4.4 MB, plus small helper files in
 `is-*.tmp\_isetup`) into Windows' temp folder before any folder is chosen, and the uninstaller copies itself there
@@ -160,7 +160,7 @@ Without this, the window could not start ("no Qt platform plugin could be initia
 - **Wizard:** run the Setup. It asks three things:
   - the program folder. It must be:
     - named THEMIS-FFT-CALCULATOR (Setup adds the name to any other folder, or to a whole drive);
-    - empty, or the folder of this user's PlasmaCoop (or one holding only a database an uninstall kept). A Setup stopped
+    - empty, or the folder of this user's FFTCalculator (or one holding only a database an uninstall kept). A Setup stopped
       halfway (a crash, a power cut, Task Manager) is finished by running Setup again into the same folder, on a first
       install too: `program\setup\` is the first file copied,
       and Setup recognises a folder holding it. It also removes the uninstaller files the stopped Setup left
@@ -169,7 +169,7 @@ Without this, the window could not start ("no Qt platform plugin could be initia
     - free of `;` (Windows' DLL search path is split at `;`, so python.exe could not load its own DLL) and of `%`
       (a shortcut would read `%TEMP%` in it as the variable).
 
-    While PlasmaCoop is installed, its own folder is the only one accepted. To move it, uninstall first (keeping the
+    While FFTCalculator is installed, its own folder is the only one accepted. To move it, uninstall first (keeping the
     database). Installing into a second folder would otherwise leave the first on disk with nothing to uninstall it;
   - the database folder (optional): by default the main folder's `data\`; any folder on any drive, the main folder
     itself included, that can be written to and is not inside `program\`, `tmp\` or `cache\`;
@@ -177,7 +177,7 @@ Without this, the window could not start ("no Qt platform plugin could be initia
 - **SmartScreen, antivirus, locked-down PCs:** the Setup is not code-signed. Windows SmartScreen may say "Windows
   protected your PC" (choose *More info → Run anyway*). A PC with AppLocker rules against programs in
   `%LOCALAPPDATA%` needs a program folder the rules allow.
-- **Silent:** `PlasmaCoop-Setup-<v>.exe /VERYSILENT /DIR="D:\Apps" [/DATAROOT="E:\FFT database"] [/MERGETASKS=!readme]`
+- **Silent:** `FFTCalculator-Setup-<v>.exe /VERYSILENT /DIR="D:\Apps" [/DATAROOT="E:\FFT database"] [/MERGETASKS=!readme]`
   (installs into `D:\Apps\THEMIS-FFT-CALCULATOR`; without `/DATAROOT` the database is its `data\`)
   (`/CURRENTUSER` is implied; `/LOG="file"` writes Inno Setup's log). Relative paths are taken from the folder Setup
   was started in. Exit codes:
@@ -185,14 +185,14 @@ Without this, the window could not start ("no Qt platform plugin could be initia
   | Code | Meaning |
   |---|---|
   | 0 | Installed. |
-  | 1 | Refused before installing anything: a folder breaks a rule above, or a newer PlasmaCoop is installed (pass `/ALLOWDOWNGRADE` to replace it with this older version). |
+  | 1 | Refused before installing anything: a folder breaks a rule above, or a newer FFTCalculator is installed (pass `/ALLOWDOWNGRADE` to replace it with this older version). |
   | 5 | Stopped during the install (for example, the disk filled up). The changes are rolled back. |
   | 10 | Installed, but the settings could not be written. The registry then keeps the old data folder too, so the two agree; run Setup again once the cause is fixed. |
 - **Reinstall or upgrade:** run a newer Setup over the old install. `program\` is replaced whole, so no file of the
   old version stays; the database is not touched. The settings file keeps every setting, unknown ones too. `cdf_dir`
   follows a new data folder only if it was the old data folder's `pydata`. Two cases:
   - A read-only settings file is made writable.
-  - An unreadable one (not JSON) is kept beside the new one as `plasmacoop_config.json.unreadable-<time>`.
+  - An unreadable one (not JSON) is kept beside the new one as `fftcalculator_config.json.unreadable-<time>`.
 
   An older Setup over a newer install asks first; a silent one refuses (see `/ALLOWDOWNGRADE`). Setups built before
   2026-11-30 have no such check.
@@ -202,7 +202,7 @@ Without this, the window could not start ("no Qt platform plugin could be initia
   what an older version alone installed; `[InstallDelete]` and `[UninstallDelete]` take `program\` whole, so nothing
   is left out.
 - **An interrupted uninstall** (a power cut, Task Manager): Inno's uninstaller removes the uninstall entry first and the
-  files after it, so PlasmaCoop leaves Settings, Apps at once while files remain. Run Setup again into the same
+  files after it, so FFTCalculator leaves Settings, Apps at once while files remain. Run Setup again into the same
   folder (it recognises the half-removed folder and makes the install whole), then uninstall as usual; or run
   `unins000.exe` from the program folder. Both measured by `make check-all` (uninstall_killed).
 - **Time stamps:** files keep their exact time stamps (`TimeStampRounding=0`). Inno's default 2-second rounding made
@@ -214,12 +214,12 @@ Without this, the window could not start ("no Qt platform plugin could be initia
 
 Every install has its own uninstaller: Setup writes `unins000.exe` (and its `.dat` list) into the program folder and
 registers it with Windows. Run it any of three ways:
-- *Settings → Apps → Installed apps → PlasmaCoop → Uninstall*;
+- *Settings → Apps → Installed apps → FFTCalculator → Uninstall*;
 - `make uninstall`;
 - `"<THEMIS-FFT-CALCULATOR>\unins000.exe" /VERYSILENT [/DELETEDATABASE]`.
 
 It removes `program\` (runtime, app, bytecode), the settings file, `tmp\`, `cache\`, the README, the shortcuts, the
-uninstall entry and `HKCU\Software\PlasmaCoop`. **The database stays unless the user says otherwise**: the uninstaller
+uninstall entry and `HKCU\Software\FFTCalculator`. **The database stays unless the user says otherwise**: the uninstaller
 asks (No is the default); a silent one deletes it only with `/DELETEDATABASE`. Deleting takes only what the app puts in
 the database folder (`pydata\`, `.serialized\`, `.manifest`, `.binning`, `batches\`, `corrupted.txt`), then the
 folder if that empties it, so a database folder that is a whole drive, or holds the user's own files, keeps them.
@@ -257,10 +257,10 @@ The build does these steps, and any failed check stops it (`<data>/installer_bui
      there. The report lists separately the dependencies of Qt plugins for parts the wheel doesn't ship (3D,
      WebEngine, the PostgreSQL driver), which a QtWidgets app never loads, and PyTables' spare `libblosc2.dll`;
    - the longest path must stay under 260 characters in the default folder.
-4. **Compile.** `PlasmaCoop.iss` goes through Inno Setup's `ISCC.exe`, giving `<data>/installer_build/output/PlasmaCoop-Setup-<v>.exe`.
+4. **Compile.** `FFTCalculator.iss` goes through Inno Setup's `ISCC.exe`, giving `<data>/installer_build/output/FFTCalculator-Setup-<v>.exe`.
 
 Downloads are kept in `<cdf_dir>/_installer_downloads/` and reused, so a second build downloads nothing. Staging and
-output go to `<data>/installer_build/` (both from the repo's settings file; `E:/PlasmaCoop/...` on Graham's PC).
+output go to `<data>/installer_build/` (both from the repo's settings file; `E:/FFTCalculator/...` on Graham's PC).
 
 **Graham's own spacepy file** (shipped while spacepy was in the lock, until 2026-12-16; the build copies it only when spacepy is). His venv's `spacepy/__init__.py` (0.7.0) has
 [spacepy PR #855](https://github.com/spacepy/spacepy/pull/855) applied by hand (2026-12-01; the PR is not merged
@@ -269,7 +269,7 @@ the fix, the first import leaves `spacepy.rc` without its `[spacepy]` header, a 
 a longer old file keeps a stray tail, and a header with trailing whitespace or no final newline stops `import spacepy`
 with `UnboundLocalError`. The PR replaces the one-line fix of 2026-04-15 (`nextsec = len(rclines)`), which stopped that
 error but not the corruption. `_wsl_scratch/spacepy_rc_fix_check_venv.py` checks the file and runs the PR's tests, with
-evidence in `E:/PlasmaCoop/spacepy_rc_fix_check_2026-12-01/`.
+evidence in `E:/FFTCalculator/spacepy_rc_fix_check_2026-12-01/`.
 
 - It is plain Python source, which the interpreter reads as it is. spacepy's compiled parts (`dllcdf.dll`, NASA's
   CDF library that `pycdf` calls, and the MinGW runtime DLLs in `spacepy/libs`) are untouched.
@@ -288,7 +288,7 @@ build. The one there is the wheel pip built for the venv, copied from pip's cach
 
 - **A package version:** change it in the venv, then in `requirements.lock.txt`. The venv comparison will catch a mismatch.
 - **App code:** nothing to do. The next build copies whatever the entry scripts import.
-- **A new script the app starts as a process of its own:** add it to `ENTRY_SCRIPTS` in `build_installer.py`, and call `instance_lock.take_or_exit()` first in its main guard. Started by the window it shares the window's lock; started alone it holds its own, so no other PlasmaCoop program changes files while it runs.
+- **A new script the app starts as a process of its own:** add it to `ENTRY_SCRIPTS` in `build_installer.py`, and call `instance_lock.take_or_exit()` first in its main guard. Started by the window it shares the window's lock; started alone it holds its own, so no other FFTCalculator program changes files while it runs.
 
 ## Code signing (not set up)
 
@@ -311,7 +311,7 @@ signs both the Setup and its uninstaller, using `signtool.exe` from the Windows 
 
 ## What has been proven, and where
 
-The 2026-11-25 build is checked in `E:/PlasmaCoop/installer_build/` (`build_report.json`, `tests/`). It was installed
+The 2026-11-25 build is checked in `E:/FFTCalculator/installer_build/` (`build_report.json`, `tests/`). It was installed
 silently into a folder whose path has a space and an `é`, launched from its Start-menu shortcut, and run on five real
 days. That run used the installed `pythonw.exe` and a fresh data folder, and gave the same 208 files, byte for byte, as
 the event window's baseline. It was then uninstalled. Identical output is proven on this PC. Another PC runs the same

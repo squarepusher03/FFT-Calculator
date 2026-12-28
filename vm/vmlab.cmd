@@ -1,5 +1,5 @@
 @echo off
-rem vmlab (PlasmaCoop's test VMs) for cmd and PowerShell: vm\vmlab <command> ...   (vm\vmlab.py says what each does)
+rem vmlab (FFTCalculator's test VMs) for cmd and PowerShell: vm\vmlab <command> ...   (vm\vmlab.py says what each does)
 rem Another venv: set VENV=D:\x\.venv first.
 setlocal
 if "%VENV%"=="" set "VENV=%~dp0..\..\.venv"

@@ -1,4 +1,4 @@
-# UNINSTALLER ONLY. Tests the unins000.exe that PlasmaCoop's Setup installs, and nothing else: not Setup, not the app's
+# UNINSTALLER ONLY. Tests the unins000.exe that FFTCalculator's Setup installs, and nothing else: not Setup, not the app's
 # behaviour, not the archive. Read README.md beside this file before adding a case.
 #
 # Runs INSIDE a vmlab Windows VM, on the test user's desktop, started by run.py. It refuses to run anywhere else.
@@ -164,11 +164,11 @@ public class Un {
 '@
 
 $Facts = Get-Content -LiteralPath (Join-Path $Here 'facts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$Name = 'THEMIS-FFT-CALCULATOR'; $Lock = "$Name.lock"; $IdFile = '.plasmacoop_install_id'
+$Name = 'THEMIS-FFT-CALCULATOR'; $Lock = "$Name.lock"; $IdFile = '.fftcalculator_install_id'
 $UnReg = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\{22763021-5EF8-4BED-B50A-31408F38F271}_is1'; $UnKey = $UnReg -replace '^HKCU', 'HKCU:'
-$Key = 'HKCU:\Software\PlasmaCoop'
-$StartLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PlasmaCoop.lnk'
-$DeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PlasmaCoop.lnk'
+$Key = 'HKCU:\Software\FFTCalculator'
+$StartLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'FFTCalculator.lnk'
+$DeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'FFTCalculator.lnk'
 $App = Join-Path $env:LOCALAPPDATA "Programs\$Name"; $Data = "$App\data"      # the default install
 $Out = Join-Path $Here "out\$Case"; $Logs = "$Out\logs"; $Shots = "$Out\shots"; $Light = Join-Path $Here 'light'
 [IO.Directory]::CreateDirectory($Logs) | Out-Null; [IO.Directory]::CreateDirectory($Shots) | Out-Null
@@ -195,7 +195,7 @@ function Junction([string]$link, [string]$to) { [T]::MkDir((Split-Path -Parent $
 # Its own variables have long names: the block runs inside this function and would see them instead of its caller's.
 function WaitFor([scriptblock]$waitBlock, [int]$waitSeconds = 60) { $waitEnd = (Get-Date).AddSeconds($waitSeconds); while ((Get-Date) -lt $waitEnd) { $waitGot = & $waitBlock; if ($waitGot) { return $waitGot }; Start-Sleep -Milliseconds 200 }; return $null }
 
-# Back to a PC without PlasmaCoop, by hand. Everything the cases make outside the install is named sot* (Q:, R:).
+# Back to a PC without FFTCalculator, by hand. Everything the cases make outside the install is named sot* (Q:, R:).
 function Wipe {
     LetGo; KillAll
     $all = @($App) + @(Get-ChildItem -Path 'Q:\', 'R:\', "$env:LOCALAPPDATA\Programs" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'sot*' } | ForEach-Object { $_.FullName })
@@ -223,8 +223,8 @@ function Install([string]$tag, [string]$more = '', [string]$exe = 'setup.exe') {
 function Capture {
     if (Test-Path -LiteralPath "$Light\ok") { return }
     foreach ($d in 'program\app', 'program\setup') { & robocopy.exe "$App\$d" "$Light\app\$d" /E /COPY:DAT /NFL /NDL /NJH /NJS | Out-Null }
-    foreach ($f in 'program\PlasmaCoop.pyw', 'unins000.exe', 'unins000.dat', 'plasmacoop_config.json', 'README.md') { Copy-Item -LiteralPath "$App\$f" -Destination "$Light\app\$f" }
-    & cmd.exe /d /c "reg export `"$UnReg`" `"$Light\un.reg`" /y >nul 2>&1 & reg export HKCU\Software\PlasmaCoop `"$Light\key.reg`" /y >nul 2>&1"
+    foreach ($f in 'program\FFTCalculator.pyw', 'unins000.exe', 'unins000.dat', 'fftcalculator_config.json', 'README.md') { Copy-Item -LiteralPath "$App\$f" -Destination "$Light\app\$f" }
+    & cmd.exe /d /c "reg export `"$UnReg`" `"$Light\un.reg`" /y >nul 2>&1 & reg export HKCU\Software\FFTCalculator `"$Light\key.reg`" /y >nul 2>&1"
     Copy-Item -LiteralPath $StartLnk -Destination "$Light\start.lnk"; Copy-Item -LiteralPath $DeskLnk -Destination "$Light\desk.lnk"
     if (-not (Test-Path "$Light\un.reg") -or -not (Test-Path "$Light\key.reg")) { throw 'SETUP: the registry entries could not be put aside' }
     [T]::Put("$Light\ok", '1')
@@ -245,7 +245,7 @@ function Fill([string]$d) {
 }
 # What the app and a stopped Setup leave in the program's folder.
 function Use([string]$a = $App) {
-    foreach ($f in 'program\app\__pycache__\used.cpython-312.pyc', 'tmp\left.tmp', 'cache\matplotlib\fontlist.json', 'startup-error.log', 'plasmacoop_config.json.unreadable-20261221-010203', 'is-AB12C.tmp\part.bin') { [T]::Put("$a\$f", "sample $f") }
+    foreach ($f in 'program\app\__pycache__\used.cpython-312.pyc', 'tmp\left.tmp', 'cache\matplotlib\fontlist.json', 'logs\fftcalculator.log', 'startup-error.log', 'fftcalculator_config.json.unreadable-20261221-010203', 'is-AB12C.tmp\part.bin') { [T]::Put("$a\$f", "sample $f") }
 }
 function DbAt([string]$d, [string]$written = '') {                   # the database somewhere else than data\
     [T]::Rd($Data); Set-ItemProperty -LiteralPath $Key -Name DataRoot -Value $(if ($written) { $written } else { Slash $d }); Fill $d
@@ -289,7 +289,7 @@ function Uninstall([string]$tag, [string]$more = '', [string]$exe = "$App\unins0
 # An uninstalled PC: nothing registered, and in the program's folder nothing but $left (names).
 function Gone([string]$a = $App, [string[]]$left = @()) {
     Check '  uninstall entry gone' (-not (Test-Path -LiteralPath $UnKey))
-    Check '  HKCU\Software\PlasmaCoop gone' (-not (Test-Path -LiteralPath $Key))
+    Check '  HKCU\Software\FFTCalculator gone' (-not (Test-Path -LiteralPath $Key))
     Check '  shortcuts gone' (-not (Test-Path -LiteralPath $StartLnk) -and -not (Test-Path -LiteralPath $DeskLnk))
     $now = @(Get-ChildItem -LiteralPath $a -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)
     if ($left.Count) { Check "  in the program's folder only: $($left -join ', ')" (($now -join '|') -eq (($left | Sort-Object) -join '|')) $now } else { Check "  the program's folder is gone" (-not [T]::Exists($a)) $now }
@@ -313,7 +313,7 @@ function Refused([string]$tag, [string]$more, [string]$why, [string]$db = $Data,
     $b = State $db; $r = EndUn (StartUn $tag "$args2 $more"); $now = State $db
     Check "refuses: $tag" ($r.rc -ne 0 -and $r.rc -ne 'timeout') "exit $($r.rc), its copy $($r.rc2)"
     Check '  gives its own reason' ($r.log -match $why) ("wanted /$why/; log ends: " + ($r.log.TrimEnd() -split "`n" | Select-Object -Last 6))
-    if ($args2 -eq $Quiet) { Check '  shows no window' (-not $r.windows.Count) $r.windows } else { if ("$($r.windows)" -notmatch $why -and $why -match '^Another PlasmaCoop') { $r.windows += Told 'refused' 10; OkMessage }; Check '  shows the reason in a box' ("$($r.windows)" -match $why) $r.windows }
+    if ($args2 -eq $Quiet) { Check '  shows no window' (-not $r.windows.Count) $r.windows } else { if ("$($r.windows)" -notmatch $why -and $why -match '^Another FFTCalculator') { $r.windows += Told 'refused' 10; OkMessage }; Check '  shows the reason in a box' ("$($r.windows)" -match $why) $r.windows }
     Same '  changes nothing' $b $now
     $t = TempLeft; Check '  its temporary copy is gone' (-not $t.Count) $t
 }
@@ -347,7 +347,7 @@ function Snap($w, [string]$what) {
 function KidsText($w) { (@([T]::Kids($w.H) | ForEach-Object { $_.Text }) -join "`n").Replace('&', '').Trim() }
 function Box { $u = $script:U; [T]::Top() | Where-Object { $_.Class -eq '#32770' -and ($_.Pid -eq $u.Pid1 -or $_.Pid -eq $u.Pid2) } | Select-Object -First 1 }
 # A message that the lock is held: the program's own box, or one Windows shows for a program that has ended already.
-function Message { [T]::Top() | Where-Object { $_.Class -eq '#32770' -and (KidsText $_) -match 'Another PlasmaCoop program is running' } | Select-Object -First 1 }
+function Message { [T]::Top() | Where-Object { $_.Class -eq '#32770' -and (KidsText $_) -match 'Another FFTCalculator program is running' } | Select-Object -First 1 }
 # Reads that message, and presses OK in one that Windows shows (it shows one at a time).
 function Told([string]$what, [int]$s = 30) { $m = WaitFor { Message } $s; if ($m) { Snap $m $what; KidsText $m } else { '(no message)' } }
 function OkMessage { $m = Message; if ($m) { $k = [T]::Kids($m.H) | Where-Object { $_.Class -eq 'Button' } | Select-Object -First 1; if ($k) { [T]::Click($k.H) }; if (-not (WaitFor { -not (Message) } 5)) { Emit ([ordered]@{ case = $Case; note = 'a message Windows shows could not be closed from here' }) } } }
@@ -362,14 +362,14 @@ function Answer([string]$label, [int]$s = 60) {
 }
 # As Windows' Settings starts it: the registered command, no options.
 function OpenUn([string]$tag) { $script:U = StartUn "wizard-$tag" '' "$(Val $UnKey 'UninstallString')".Trim('"') }
-$Sure = 'completely remove PlasmaCoop'; $Asks = 'Also delete the database'; $Ended = 'successfully removed'
+$Sure = 'completely remove FFTCalculator'; $Asks = 'Also delete the database'; $Ended = 'successfully removed'
 
 # --------------------------------------------------------------------------------------------------------------- cases
 function Case-default {
     Wipe; $e = EnvNow; $f = Footprint; Install 'default'; Capture
     $q = "$(Val $UnKey 'QuietUninstallString')"; $m = [regex]::Match($q, '^"([^"]+)"\s+(.+)$')
     Check 'the registered commands name this uninstaller' ($m.Success -and $m.Groups[1].Value -eq "$App\unins000.exe" -and "$(Val $UnKey 'UninstallString')".Trim('"') -eq "$App\unins000.exe") $q
-    Fill $Data; Use; (Get-Item -LiteralPath "$App\plasmacoop_config.json").IsReadOnly = $true; $db = [T]::List($Data, $true)
+    Fill $Data; Use; (Get-Item -LiteralPath "$App\fftcalculator_config.json").IsReadOnly = $true; $db = [T]::List($Data, $true)
     # the quiet command as registered, started from its own folder, as a double-click there would
     $r = EndUn (StartUn 'the registered quiet command' $m.Groups[2].Value $m.Groups[1].Value $App)
     Check 'the registered quiet command: exit 0' ($r.rc -eq 0 -and $r.rc2 -eq 0) "exit $($r.rc), its copy $($r.rc2) $($r.trouble)"
@@ -428,9 +428,9 @@ function Case-mine {
 
 function Case-refuse {
     Light; $py = "$App\program\app\event_window.py"
-    HoldLock; Refused 'another PlasmaCoop program holds the lock' '' 'Another PlasmaCoop program is running'
-    Refused 'the lock, without /SUPPRESSMSGBOXES' '' 'Another PlasmaCoop program is running' $Data '/VERYSILENT'; LetGo
-    $n = 0; foreach ($f in 'program\app\event_window.py', 'tmp\left.tmp', 'cache\matplotlib\fontlist.json', 'README.md', 'plasmacoop_config.json', 'startup-error.log', 'is-AB12C.tmp\part.bin') {
+    HoldLock; Refused 'another FFTCalculator program holds the lock' '' 'Another FFTCalculator program is running'
+    Refused 'the lock, without /SUPPRESSMSGBOXES' '' 'Another FFTCalculator program is running' $Data '/VERYSILENT'; LetGo
+    $n = 0; foreach ($f in 'program\app\event_window.py', 'tmp\left.tmp', 'cache\matplotlib\fontlist.json', 'logs\fftcalculator.log', 'README.md', 'fftcalculator_config.json', 'startup-error.log', 'is-AB12C.tmp\part.bin') {
         $n++; Hold "$App\$f" $(if ($n % 2) { 1 } else { 0 }); Refused "open in another program: $f" '' ('Refused: ' + [regex]::Escape("$App\$f") + ' is open in .*powershell'); LetGo }
     Hold $py 7; Refused 'open, but shared for deletion' '' 'The folder .*\\program\\app is in use'; LetGo      # Windows renames such a file, but not its folder
     Hold $py; Refused 'a file open, without /SUPPRESSMSGBOXES' '' 'event_window\.py is open in .*powershell' $Data '/SILENT'; LetGo
@@ -472,10 +472,10 @@ function Case-kept {
     # a database it cannot find: the uninstall goes through, and the log says the database was not deleted
     Light; Set-ItemProperty -LiteralPath $Key -Name DataRoot -Value 'Y:/db'; Kept 'the database''s drive is gone' $Data 'Y:\\db is not there' 'data'
     Light; [T]::Rd($Data); $null = Uninstall 'the database folder was deleted by hand' '/DELETEDATABASE'; Gone
-    Light; Remove-Item -LiteralPath $Key -Recurse; Kept 'HKCU\Software\PlasmaCoop is missing' $Data 'the registry does not say where it is' 'data'
+    Light; Remove-Item -LiteralPath $Key -Recurse; Kept 'HKCU\Software\FFTCalculator is missing' $Data 'the registry does not say where it is' 'data'
     # controls: the deletion does work, with the path written another way, and takes nothing outside the folder
     Light; DbAt 'Q:\sot-db' 'q:/SOT-db/'; [T]::Put('R:\sot-cdfs\mms1\a.cdf', 'mine'); [T]::Put('Q:\sot-db2\x.txt', 'mine')
-    $c = Read1 "$App\plasmacoop_config.json" | ConvertFrom-Json; $c.cdf_dir = 'R:/sot-cdfs'; [T]::Put("$App\plasmacoop_config.json", ($c | ConvertTo-Json -Depth 8))
+    $c = Read1 "$App\fftcalculator_config.json" | ConvertFrom-Json; $c.cdf_dir = 'R:/sot-cdfs'; [T]::Put("$App\fftcalculator_config.json", ($c | ConvertTo-Json -Depth 8))
     $null = Uninstall 'control: its own database, written q:/SOT-db/' '/DELETEDATABASE'; Gone; Check '  is deleted' (-not [T]::Exists('Q:\sot-db')) @([T]::List('Q:\sot-db', $false).Keys)
     Check '  a CDF folder outside the database, and a folder named alike, are untouched' ((Read1 'R:\sot-cdfs\mms1\a.cdf') -eq 'mine' -and (Read1 'Q:\sot-db2\x.txt') -eq 'mine')
 }
@@ -514,7 +514,7 @@ function Case-damaged {
         Same '  changes nothing' $b (State); Emit ([ordered]@{ case = $Case; note = "unins000.dat $($d[0]): on screen: $($r.windows -join ' | ')" })
     }
     # most of it already deleted by hand
-    Light; [T]::Rd("$App\program"); Remove-Item -LiteralPath $StartLnk, $DeskLnk, "$App\README.md", "$App\plasmacoop_config.json" -Force
+    Light; [T]::Rd("$App\program"); Remove-Item -LiteralPath $StartLnk, $DeskLnk, "$App\README.md", "$App\fftcalculator_config.json" -Force
     $null = Uninstall 'program\, shortcuts, settings already deleted by hand' '/DELETEDATABASE'; Gone
     # a temp folder with every character cmd.exe minds but %
     Light; $t = "Q:\sot tmp Ω 数据 & (x) ^ 'y'! ,;="; [T]::MkDir($t); $r = EndUn (StartUn 'odd TEMP' $Quiet "$App\unins000.exe" $env:SystemRoot @('TEMP', $t, 'TMP', $t)) 900 $t
@@ -557,7 +557,7 @@ function Case-upgrade {
 # uninstaller that stays open is in the way of the program that has the lock: it must end, not wait in a box.
 function Case-lock {
     Wipe; Install 'default'; Capture; Fill $Data; $s = State; HoldLock; OpenUn 'lock-held'; $m = Told 'lock-held'
-    Check 'lock held: a message says why' ($m -match 'Another PlasmaCoop program is running') $m
+    Check 'lock held: a message says why' ($m -match 'Another FFTCalculator program is running') $m
     Check '  with that message up, the uninstaller has ended' (WaitFor { $script:U.Done } 15); Check '  its exit code is not 0' ($script:U.Rc1 -ne 0) $script:U.Rc1
     $why = ''; try { [T]::Hold("$App\unins000.dat", 0).Close() } catch { $why = "$_" }; Check '  and unins000.dat is not held' (-not $why) $why
     Same '  nothing is changed' $s (State); LetGo
@@ -571,7 +571,7 @@ function Case-lock {
     # the app, started from its shortcut while the uninstaller asks its first question
     Wipe; Install 'for-the-app'; Fill $Data; [T]::Rd("$App\tmp"); [T]::Rd("$App\cache"); OpenUn 'app-started'; $null = WaitFor { Box } 30; $s = State
     Start-Process -FilePath $StartLnk; $null = WaitFor { @(Get-Process pythonw -ErrorAction SilentlyContinue).Count } 20; $m = Told 'app-started'
-    Check 'the app started while the uninstaller is open: a message says why not' ($m -match 'Another PlasmaCoop program is running') $m
+    Check 'the app started while the uninstaller is open: a message says why not' ($m -match 'Another FFTCalculator program is running') $m
     Check '  with that message up, the app has ended' (WaitFor { -not @(Get-Process pythonw -ErrorAction SilentlyContinue).Count } 15)
     Same '  it made nothing and changed nothing' $s (State)
     $null = Answer 'Yes'; $null = Answer 'No'; $null = Finish 'the uninstall goes on, that message still up'; Gone $App 'data'; OkMessage
@@ -606,7 +606,7 @@ function Case-wizard {
     Wipe; $f = Footprint; Install 'default'; Start-Process -FilePath $StartLnk
     $w = WaitFor { $i = @(Get-Process pythonw -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }); [T]::Top() | Where-Object { $i -contains $_.Pid -and $_.Text -eq 'FFT Calculator' } | Select-Object -First 1 } 600
     if (-not $w) { throw 'SETUP: the app did not open' }
-    OpenUn 'app-open'; $m = Told 'app-open'; Check 'PlasmaCoop itself is open: it says so' ($m -match 'Another PlasmaCoop program is running') $m; $r = EndUn $script:U; Check '  and ends' ($r.rc -ne 0 -and $r.rc -ne 'timeout') "exit $($r.rc)"; OkMessage
+    OpenUn 'app-open'; $m = Told 'app-open'; Check 'FFTCalculator itself is open: it says so' ($m -match 'Another FFTCalculator program is running') $m; $r = EndUn $script:U; Check '  and ends' ($r.rc -ne 0 -and $r.rc -ne 'timeout') "exit $($r.rc)"; OkMessage
     Check '  and the app is still running, its files in place' (@(Get-Process pythonw -ErrorAction SilentlyContinue).Count -and (Test-Path -LiteralPath $py))
     [T]::Close($w.H); if (-not (WaitFor { -not @(Get-Process pythonw -ErrorAction SilentlyContinue).Count } 120)) { throw 'SETUP: the app did not close' }
     OpenUn 'app-closed'; $b = Answer 'Yes'; Check '  closed, the uninstaller goes on' ($b.text -match $Sure) $b.text; $b = Answer 'Yes'; Check '  it asks about the database' ($b.text -match $Asks) $b.text

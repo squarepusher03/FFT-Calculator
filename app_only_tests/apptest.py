@@ -1,6 +1,6 @@
 """apptest: this suite's own test runner, standard library only.
 
-The suite runs in the test VM on the Python that PlasmaCoop's Setup installs, with only the packages Setup installs.
+The suite runs in the test VM on the Python that FFTCalculator's Setup installs, with only the packages Setup installs.
 pytest is not one of them, so the suite brings its own runner: this file. It understands the part of pytest the suite
 uses, under the same names:
   - fixtures (function or session scope, plain or yield, depending on each other), from conftest.py and the module;

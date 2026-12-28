@@ -158,7 +158,7 @@ class Var:
 		self._cdf, self.name, self._raw = cdf, name, raw
 		var_info = cdf._inq(name)
 		self._cdf_type = var_info.Data_Type_Description          # e.g. 'CDF_REAL4', 'CDF_TIME_TT2000'
-		self._dims = tuple(int(d) for d in (var_info.Dim_Sizes or ()))
+		self._dims = tuple(int(dim_size) for dim_size in (var_info.Dim_Sizes or ()))
 		self._n_elements = int(var_info.Num_Elements or 1)      # characters per string of a CHAR variable
 		self._n = int(var_info.Last_Rec) + 1                    # number of records
 
@@ -248,10 +248,12 @@ def _leap_seconds():
 		# LTS rows: year, month, day, TAI-UTC in seconds from that date on, then the pre-1972 drift terms
 		rows, leaps = cdflib.cdfepoch.LTS, []
 		for prev, row in zip(rows, rows[1:]):
-			y, m, d = int(row[0]), int(row[1]), int(row[2])
-			if y >= 1972 and float(row[3]) - float(prev[3]) == 1.0:
-				end = int(np.asarray(cdflib.cdfepoch.compute_tt2000([y, m, d, 0, 0, 0, 0, 0, 0])).ravel()[0])
-				leaps.append((end - 1_000_000_000, end, datetime.date(y, m, d) - datetime.timedelta(days=1)))
+			year, month, day_of_month = int(row[0]), int(row[1]), int(row[2])
+			if year >= 1972 and float(row[3]) - float(prev[3]) == 1.0:
+				end = int(np.asarray(cdflib.cdfepoch.compute_tt2000([year, month, day_of_month, 0, 0, 0, 0, 0, 0]))
+				          .ravel()[0])
+				leaps.append((end - 1_000_000_000, end,
+				              datetime.date(year, month, day_of_month) - datetime.timedelta(days=1)))
 		_LEAPS = leaps
 	return _LEAPS
 
@@ -268,9 +270,9 @@ def tt2000_to_datetime(tt2000):
 	if raw.size == 0:
 		return out
 	fields = np.asarray(cdflib.cdfepoch.breakdown_tt2000(raw), dtype=np.int64).reshape(raw.size, 9)
-	y, mo, d, h, mi, s, ms, us, ns = (fields[:, k] for k in range(9))
-	sub_second_us = ms * 1000 + us + (ns >= 500)          # rounded half up to the microsecond
-	bad_year = y <= 0
+	year, month, day_of_month, hour, minute, second, milli, micro, nano = (fields[:, k] for k in range(9))
+	sub_second_us = milli * 1000 + micro + (nano >= 500)          # rounded half up to the microsecond
+	bad_year = year <= 0
 	# cdflib 1.3.6 writes the first second of a day as minute 60 of the day before (00:00:00 on 1 June 2035 is
 	# [2035, 5, 31, 23, 60, 0, ...]; the sum below carries it into the right day), and a leap second the same
 	# way, so its breakdown cannot tell 23:59:60.6 from the 00:00:00.6 after it. Leap seconds are found from
@@ -284,8 +286,10 @@ def tt2000_to_datetime(tt2000):
 			leap_day.update((int(i), day) for i in np.flatnonzero(inside))
 	in_leap &= ~bad_year
 	regular = ~bad_year & ~in_leap
-	days = _days_from_civil(np.where(regular, y, 1970), np.where(regular, mo, 1), np.where(regular, d, 1))
-	us_epoch = ((days * 86400 + h * 3600 + mi * 60 + s) * 1_000_000 + sub_second_us)   # microseconds since 1970
+	days = _days_from_civil(np.where(regular, year, 1970), np.where(regular, month, 1),
+	                        np.where(regular, day_of_month, 1))
+	# microseconds since 1970
+	us_epoch = ((days * 86400 + hour * 3600 + minute * 60 + second) * 1_000_000 + sub_second_us)
 	flat = out.reshape(-1)
 	if regular.any():
 		max_us = np.datetime64('9999-12-31T23:59:59.999999', 'us').astype(np.int64)

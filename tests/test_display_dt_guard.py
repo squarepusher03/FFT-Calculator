@@ -1,10 +1,10 @@
 """
 A display column is never finer than the FFT step.
 
-main.py's E plot asked for display_dt=0.02 over FFTs computed every 0.05 s, so
-only 2 of every 5 columns held an FFT centre and the rest drew as no-data
-stripes (62% of columns empty, 2026-09-29). Both binners now widen display_dt
-to the step; display_dt >= step is untouched. Synthetic frames only.
+A display_dt of 0.02 over FFTs computed every 0.05 s put an FFT centre in only
+2 of every 5 columns, and the rest drew as no-data stripes (62% of columns
+empty, 2026-09-29). Both binners now widen display_dt to the step; display_dt
+>= step is untouched. Synthetic frames only.
 
 Run (the `plasma` conda env):
 

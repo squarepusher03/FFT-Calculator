@@ -148,8 +148,8 @@ EXPORT_BINNING = True            # write the bin-index -> frequency-range README
 # the quality-array read it saves is not.
 TRUST_GOOD_PICKLES = True
 
-# Per-field frequency ceiling (Hz). EDP's useful ceiling is lower than SCM's (see
-# main.py); the commented-out line is that lower setting.
+# Per-field frequency ceiling (Hz). EDP's useful ceiling is lower than SCM's; the
+# commented-out line is that lower setting.
 #FIELD_LPF_LIM = {'B': 1000, 'E': 500}
 FIELD_LPF_LIM = {'B': 3000, 'E': 3000}
 

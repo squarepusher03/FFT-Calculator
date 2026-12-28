@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The main application's own test suite (app_only_tests/README.md), run in the test VM (vmlab-win11) on what
-# PlasmaCoop's Setup installs there and nothing else.
+# FFTCalculator's Setup installs there and nothing else.
 #
 #   app_only_tests/run                         reset the VM, install the newest Setup, run every test, switch the VM off
 #   app_only_tests/run --cases quick           leave out the slow tests (windows in a subprocess, the verifier process)
@@ -40,7 +40,7 @@ case "$CASES" in quick|full) ;; *) echo "run: --cases quick|full" >&2; exit 2;; 
 LAB_WIN="$(sed -n 's/.*"lab": *"\(.*\)".*/\1/p' "$REPO/vm/vmlab.local.json" | sed 's/\\\\/\\/g')"
 LAB="$(wslpath -u "$LAB_WIN")"
 if [ -z "$SETUP" ]; then
-	SETUP="$(ls -t "$(dirname "$LAB")"/installer_build/output/PlasmaCoop-Setup-*.exe 2>/dev/null | head -1 || true)"
+	SETUP="$(ls -t "$(dirname "$LAB")"/installer_build/output/FFTCalculator-Setup-*.exe 2>/dev/null | head -1 || true)"
 fi
 [ -f "$SETUP" ] || { echo "run: no Setup found (make installer, or --setup FILE)" >&2; exit 2; }
 STAMP="$(date +%Y%m%d-%H%M%S)"

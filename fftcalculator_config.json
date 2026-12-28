@@ -5,7 +5,7 @@
   "verify_each_request": false,
   "verify_on_launch": true
  },
- "cdf_dir": "E:/PlasmaCoop/pydata",
+ "cdf_dir": "E:/FFTCalculator/pydata",
  "download": {
   "concurrent": 8,
   "source": "cdaweb"

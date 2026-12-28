@@ -1,4 +1,4 @@
-# INSTALLER ONLY. Tests PlasmaCoop-Setup-<version>.exe and nothing else: not the uninstaller, not the app's behaviour,
+# INSTALLER ONLY. Tests FFTCalculator-Setup-<version>.exe and nothing else: not the uninstaller, not the app's behaviour,
 # not the archive. Read README.md beside this file before adding a case.
 #
 # Runs INSIDE a vmlab Windows VM, on the test user's desktop, started by run.py. It refuses to run anywhere else.
@@ -78,11 +78,11 @@ public static class T {
 
 $Setup = Join-Path $Here 'setup.exe'; $Older = Join-Path $Here 'older.exe'
 $Facts = Get-Content -LiteralPath (Join-Path $Here 'facts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-$Name = 'THEMIS-FFT-CALCULATOR'; $Lock = "$Name.lock"; $IdFile = '.plasmacoop_install_id'
+$Name = 'THEMIS-FFT-CALCULATOR'; $Lock = "$Name.lock"; $IdFile = '.fftcalculator_install_id'
 $UnKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{22763021-5EF8-4BED-B50A-31408F38F271}_is1'
-$Key = 'HKCU:\Software\PlasmaCoop'
-$StartLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PlasmaCoop.lnk'
-$DeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PlasmaCoop.lnk'
+$Key = 'HKCU:\Software\FFTCalculator'
+$StartLnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'FFTCalculator.lnk'
+$DeskLnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'FFTCalculator.lnk'
 $DefaultApp = Join-Path $env:LOCALAPPDATA "Programs\$Name"
 $Logs = Join-Path $Here 'logs'; $Shots = Join-Path $Here 'shots'
 [IO.Directory]::CreateDirectory($Logs) | Out-Null; [IO.Directory]::CreateDirectory($Shots) | Out-Null
@@ -112,7 +112,7 @@ function Read1([string]$p) {                                   # also while its 
 }
 function Slash([string]$p) { $p.Replace('\', '/') }
 
-# Back to a PC without PlasmaCoop, by hand.
+# Back to a PC without FFTCalculator, by hand.
 function Wipe {
     KillAll
     foreach ($p in @($script:Mine.Keys) + $DefaultApp) {
@@ -128,7 +128,7 @@ function Wipe {
 function Traces([string]$app = $DefaultApp) {
     $r = @()
     if (Test-Path -LiteralPath $UnKey) { $r += 'uninstall entry' }
-    if (Test-Path -LiteralPath $Key) { $r += 'HKCU\Software\PlasmaCoop' }
+    if (Test-Path -LiteralPath $Key) { $r += 'HKCU\Software\FFTCalculator' }
     if (Test-Path -LiteralPath $StartLnk) { $r += 'Start-menu shortcut' }
     if (Test-Path -LiteralPath $DeskLnk) { $r += 'desktop shortcut' }
     if (Test-Path -LiteralPath $app) { $r += "folder $app" }
@@ -185,17 +185,17 @@ function CheckInstall([string]$app, [string]$data, [bool]$desk = $true, [bool]$r
     $un = @(Get-ChildItem -LiteralPath $app -Force | Where-Object { $_.Name -match '^unins' } | ForEach-Object { $_.Name } | Sort-Object)
     Check 'one uninstaller, unins000' (($un -join ' ') -eq 'unins000.dat unins000.exe') $un
     Check 'README as its box says' ((Test-Path -LiteralPath (Join-Path $app 'README.md')) -eq $readme)
-    $cfg = $null; try { $cfg = Read1 (Join-Path $app 'plasmacoop_config.json') | ConvertFrom-Json } catch { }
+    $cfg = $null; try { $cfg = Read1 (Join-Path $app 'fftcalculator_config.json') | ConvertFrom-Json } catch { }
     Check 'settings name the database folder' ($cfg -and $cfg.data_root -eq (Slash $data)) "data_root=$($cfg.data_root), wanted $(Slash $data)"
     Check 'registry names the same folder' ((Val $Key 'DataRoot') -eq (Slash $data)) (Val $Key 'DataRoot')
     Check 'the database folder and its pydata exist' (Test-Path -LiteralPath (Join-Path $data 'pydata'))
-    Check 'uninstall entry: version, folder, name' ((Val $UnKey 'DisplayVersion') -eq $Facts.version -and (Val $UnKey 'Inno Setup: App Path') -eq $app -and (Val $UnKey 'DisplayName') -eq 'PlasmaCoop') "$(Val $UnKey 'DisplayVersion') $(Val $UnKey 'Inno Setup: App Path')"
+    Check 'uninstall entry: version, folder, name' ((Val $UnKey 'DisplayVersion') -eq $Facts.version -and (Val $UnKey 'Inno Setup: App Path') -eq $app -and (Val $UnKey 'DisplayName') -eq 'FFTCalculator') "$(Val $UnKey 'DisplayVersion') $(Val $UnKey 'Inno Setup: App Path')"
     $exe = "$(Val $UnKey 'UninstallString')".Trim('"'); $ico = "$(Val $UnKey 'DisplayIcon')" -replace ',0$', ''
     Check 'uninstall entry points at real files' ($exe -and (Test-Path -LiteralPath $exe) -and $ico -and (Test-Path -LiteralPath $ico)) "$exe | $ico"
     $want = @($StartLnk); if ($desk) { $want += $DeskLnk } else { Check 'no desktop shortcut' (-not (Test-Path -LiteralPath $DeskLnk)) }
     foreach ($l in $want) {
         $o = $null; if (Test-Path -LiteralPath $l) { $sh = New-Object -ComObject Shell.Application; $o = $sh.Namespace((Split-Path -Parent $l)).ParseName((Split-Path -Leaf $l)).GetLink }
-        $ok = $o -and $o.Path -eq "$prog\python\pythonw.exe" -and $o.Arguments -eq "-I `"$prog\PlasmaCoop.pyw`"" -and $o.WorkingDirectory -eq "$prog\app"
+        $ok = $o -and $o.Path -eq "$prog\python\pythonw.exe" -and $o.Arguments -eq "-I `"$prog\FFTCalculator.pyw`"" -and $o.WorkingDirectory -eq "$prog\app"
         Check "shortcut is right: $(Split-Path -Leaf (Split-Path -Parent $l))" $ok "$($o.Path) | $($o.Arguments) | $($o.WorkingDirectory)"
     }
     Check 'the lock is let go' (-not (LockHeld))
@@ -228,7 +228,7 @@ function MustInstall([string]$tag, [string]$more, [string]$exe = $Setup) {
     if ($r.rc -ne 0) { throw "Setup did not install ($tag)" }
     return $r
 }
-function HaveInstall { if (-not (Test-Path -LiteralPath "$DefaultApp\program\PlasmaCoop.pyw")) { Wipe; $null = MustInstall 'base' '' } }
+function HaveInstall { if (-not (Test-Path -LiteralPath "$DefaultApp\program\FFTCalculator.pyw")) { Wipe; $null = MustInstall 'base' '' } }
 
 # ------------------------------------------------------------------------------------------------- the wizard's hands
 $script:Shot = 0
@@ -286,7 +286,7 @@ function Case-refuse {
     $a = '/DIR="Q:\sot\app"'; $in = "Q:\sot\app\$Name"
     Refused 'database: a whole drive' "$a /DATAROOT=R:\" 'cannot be a whole drive' $in
     Refused 'database: a device path' "$a /DATAROOT=`"\\?\Q:\sot\d`"" '(?i)device form|cannot include any of the following characters' $in      # Inno's own rule comes first
-    foreach ($s in 'program', 'tmp', 'cache') { Refused "database: inside $s" "$a /DATAROOT=`"$in\$s\db`"" "inside the program's own files" $in }
+    foreach ($s in 'program', 'tmp', 'cache', 'logs') { Refused "database: inside $s" "$a /DATAROOT=`"$in\$s\db`"" "inside the program's own files" $in }
     Refused 'database: holds the program folder' "$a /DATAROOT=`"Q:\sot\app`"" "holds the program's folder" $in
     Refused 'database: holds other files' "$a /DATAROOT=`"Q:\sot\full`"" 'already holds other files' $in
     Refused 'database: path too long' "$a /DATAROOT=`"Q:\sot\$('d' * 117)`"" 'database folder path is too long' $in
@@ -294,7 +294,7 @@ function Case-refuse {
     Refused 'database: on a drive that is not there' "$a /DATAROOT=`"Y:\db`"" '(?i)cannot be created or written to|drive or UNC share .* does not exist' $in
     # -- the PC's state
     $m = New-Object Threading.Mutex $false, $Lock
-    Refused 'another PlasmaCoop program holds the lock' '' 'Another PlasmaCoop program is running'
+    Refused 'another FFTCalculator program holds the lock' '' 'Another FFTCalculator program is running'
     $m.Dispose()
     New-Item -Path $UnKey -Force | Out-Null; Set-ItemProperty -LiteralPath $UnKey -Name DisplayVersion -Value '2099.1.1'
     Refused 'a newer version is installed' '' 'newer than this Setup' ''
@@ -308,14 +308,14 @@ function Case-fresh {
     $null = WaitFor { (Read1 $r.log) -match 'Dest filename' } 300
     Check 'the first Setup is copying files' (-not $r.p.HasExited)
     $two = Silent 'second Setup at once' ''
-    Check 'a second Setup is refused while one runs' ($two.rc -ne 0 -and $two.log -match 'Another PlasmaCoop program is running') "exit $($two.rc)"
+    Check 'a second Setup is refused while one runs' ($two.rc -ne 0 -and $two.log -match 'Another FFTCalculator program is running') "exit $($two.rc)"
     $a = EndSilent $r
     Check 'installs with no options: exit 0' ($a.rc -eq 0) ("exit $($a.rc); " + ($a.log.TrimEnd() -split "`n" | Select-Object -Last 3))
     Emit ([ordered]@{ case = 'fresh'; timing = 'default'; seconds = $a.seconds }); Write-Host "    ($($a.seconds) s)"
     Check '  shows no window' (-not $a.windows) $a.windows
     if ($a.rc -ne 0) { throw 'no install' }
     CheckInstall $DefaultApp "$DefaultApp\data"; CheckId "$DefaultApp\data"
-    Check 'nothing machine-wide' (-not (Test-Path 'HKLM:\Software\PlasmaCoop') -and -not (Test-Path ($UnKey -replace '^HKCU', 'HKLM')))
+    Check 'nothing machine-wide' (-not (Test-Path 'HKLM:\Software\FFTCalculator') -and -not (Test-Path ($UnKey -replace '^HKCU', 'HKLM')))
     Check 'global environment and PATH unchanged' ((EnvNow) -eq $e)
     $left = @(TempLeft | Where-Object { $t -notcontains $_ }); Check 'no temporary files left' (-not $left) $left
     # what it is worth: the window's modules loaded with valid bytecode, then with every source 3 h off as before
@@ -334,14 +334,14 @@ function Case-held {
     Refused 'a second program folder' '/DIR="Q:\sot-second"' 'already installed in' ''
     Check '  nothing is written there' (-not (Test-Path -LiteralPath 'Q:\sot-second'))
     $m = New-Object Threading.Mutex $false, $Lock
-    Refused 'the lock is held' '' 'Another PlasmaCoop program is running' ''
+    Refused 'the lock is held' '' 'Another FFTCalculator program is running' ''
     $m.Dispose()
     $now = [T]::Tree($DefaultApp); $ch = @($before.Keys | Where-Object { $now[$_] -ne $before[$_] })
     Check 'after the refusals the install is unchanged' (-not $ch -and $now.Count -eq $before.Count) $ch[0..4]
 }
 
 function Case-reinstall {
-    HaveInstall; $cfgPath = "$DefaultApp\plasmacoop_config.json"
+    HaveInstall; $cfgPath = "$DefaultApp\fftcalculator_config.json"
     # settings that cannot be written: exit 10, and the registry keeps the old folder
     Own 'Q:\sot-new'; $keep = Read1 $cfgPath; Remove-Item -LiteralPath $cfgPath -Force; NewDir "$cfgPath\x"
     $r = Silent 'settings blocked' '/DATAROOT="Q:\sot-new"'
@@ -386,7 +386,7 @@ function KillMidway([string]$tag, [int]$files) {
     $r = StartSilent $tag ''; $n = 0
     while (-not $r.p.HasExited -and $n -lt $files) { Start-Sleep -Milliseconds 200; $n = [regex]::Matches("$(Read1 $r.log)", 'Dest filename:').Count }
     $alive = -not $r.p.HasExited; KillAll
-    Check "$tag was killed partway ($n files in)" ($alive -and -not (Test-Path -LiteralPath "$DefaultApp\program\PlasmaCoop.pyw"))
+    Check "$tag was killed partway ($n files in)" ($alive -and -not (Test-Path -LiteralPath "$DefaultApp\program\FFTCalculator.pyw"))
     Check '  Windows let the lock go with it' (WaitFor { -not (LockHeld) } 10)
 }
 function Case-killed {
@@ -405,11 +405,11 @@ function Case-upgrade {
     Wipe; Own 'Q:\sot-up'; $data = 'Q:\sot-up\db'
     $null = MustInstall "older $($Facts.older_version)" "/DIR=`"Q:\sot-up\apps`" /DATAROOT=`"$data`"" $Older
     $app = "Q:\sot-up\apps\$Name"; Check '  the older one is registered' ((Val $UnKey 'DisplayVersion') -eq $Facts.older_version)
-    Put "$app\plasmacoop_config.json" '{ this is not json'
-    Remove-Item -LiteralPath "$data\$IdFile" -Force; Put "$data\notes.txt" 'the user''s own'          # no longer only PlasmaCoop's folder
+    Put "$app\fftcalculator_config.json" '{ this is not json'
+    Remove-Item -LiteralPath "$data\$IdFile" -Force; Put "$data\notes.txt" 'the user''s own'          # no longer only FFTCalculator's folder
     $null = MustInstall 'upgrade, no options' ''
     CheckInstall $app $data
-    Check 'the unreadable settings are kept beside the new ones' (@(Get-ChildItem -LiteralPath $app -Filter 'plasmacoop_config.json.unreadable-*').Count -eq 1)
+    Check 'the unreadable settings are kept beside the new ones' (@(Get-ChildItem -LiteralPath $app -Filter 'fftcalculator_config.json.unreadable-*').Count -eq 1)
     Check 'a database folder with the user''s files is not marked for deletion' ($null -eq (Val $Key 'InstallId') -and -not (Test-Path -LiteralPath "$data\$IdFile")) (Val $Key 'InstallId')
     Check 'the user''s file is untouched' ((Read1 "$data\notes.txt") -eq 'the user''s own')
     Wipe
@@ -418,13 +418,13 @@ function Case-upgrade {
 function Case-legacy {
     # on exFAT, the one case with the program there: Windows rounds its file times up to 2 s (measured 2026-12-20)
     Wipe; Own 'R:\sot-old'; $app = "R:\sot-old\$Name"; $data = 'Q:\sot-old-db'; Own $data; NewDir "$data\pydata"
-    foreach ($f in 'PlasmaCoop.pyw', 'app\event_ui.py', 'setup\write_settings.py', 'python\python.exe') { Put "$app\$f" 'old' }
-    Put "$app\app\plasmacoop_config.json" ('{"data_root": "' + (Slash $data) + '", "cdf_dir": "' + (Slash $data) + '/pydata", "event_ui": {"sot_marker": "old layout"}}')
+    foreach ($f in 'FFTCalculator.pyw', 'app\event_ui.py', 'setup\write_settings.py', 'python\python.exe') { Put "$app\$f" 'old' }
+    Put "$app\app\fftcalculator_config.json" ('{"data_root": "' + (Slash $data) + '", "cdf_dir": "' + (Slash $data) + '/pydata", "event_ui": {"sot_marker": "old layout"}}')
     New-Item -Path $Key -Force | Out-Null; Set-ItemProperty -LiteralPath $Key -Name DataRoot -Value (Slash $data)
     $null = MustInstall 'over the first, flat layout' "/DIR=`"$app`""
     CheckInstall $app $data
-    Check 'the old layout''s files are gone' (-not (@('PlasmaCoop.pyw', 'app', 'setup', 'python') | Where-Object { Test-Path -LiteralPath "$app\$_" }))
-    $n = $null; try { $n = Read1 "$app\plasmacoop_config.json" | ConvertFrom-Json } catch { }
+    Check 'the old layout''s files are gone' (-not (@('FFTCalculator.pyw', 'app', 'setup', 'python') | Where-Object { Test-Path -LiteralPath "$app\$_" }))
+    $n = $null; try { $n = Read1 "$app\fftcalculator_config.json" | ConvertFrom-Json } catch { }
     Check 'its settings carried over' ($n.event_ui.sot_marker -eq 'old layout')
     Wipe
 }
@@ -473,12 +473,12 @@ open(out, 'w', encoding='utf-8').write(json.dumps(r))
         Check 'the database length message names a length' $said; $n = [int]$said
         Refused 'database folder one longer than the message offers' "/DIR=`"$dir`" /DATAROOT=`"$(& $db ($n + 1))`"" 'database folder path is too long' $app
         # an unreadable settings file, whose kept copy is named by the time
-        Put "$app\plasmacoop_config.json" '{ not json'; $t0 = (Get-Date).AddSeconds(-2)
+        Put "$app\fftcalculator_config.json" '{ not json'; $t0 = (Get-Date).AddSeconds(-2)
         $r = MustInstall "database folder of $n characters" "/DIR=`"$dir`" /DATAROOT=`"$(& $db $n)`""; $t1 = (Get-Date).AddSeconds(2)
         CheckInstall $app (& $db $n)
         $h = [regex]::Match($r.log, '^\W*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)'); $h = $(if ($h.Success) { [DateTime]$h.Groups[1].Value })
         Check 'Setup''s log is in local time' ($h -ge $t0 -and $h -le $t1) "log starts $h; Setup ran $t0 to $t1"
-        $k = @(Get-ChildItem -LiteralPath $app -Filter 'plasmacoop_config.json.unreadable-*')[0].Name; $kt = $null; try { $kt = [DateTime]::ParseExact(($k -replace '.*unreadable-', ''), 'yyyyMMdd-HHmmss', $null) } catch { }
+        $k = @(Get-ChildItem -LiteralPath $app -Filter 'fftcalculator_config.json.unreadable-*')[0].Name; $kt = $null; try { $kt = [DateTime]::ParseExact(($k -replace '.*unreadable-', ''), 'yyyyMMdd-HHmmss', $null) } catch { }
         Check 'the kept settings file is named with the local time' ($kt -ge $t0 -and $kt -le $t1) $k
         $d = Val $UnKey 'InstallDate'; Check 'Windows'' app list has the local date' ($d -eq $t0.ToString('yyyyMMdd') -or $d -eq $t1.ToString('yyyyMMdd')) "InstallDate $d; local $($t1.ToString('yyyyMMdd')), UTC $([DateTime]::UtcNow.ToString('yyyyMMdd'))"
         # the PC moves: other offsets, a half-hour one, and one where summer time is on now
@@ -491,7 +491,7 @@ function Case-wizard {
     Wipe
     # the lock: Retry waits, and Setup goes on once it is free
     $m = New-Object Threading.Mutex $false, $Lock; OpenWizard 'lock'; $b = Answer 'Retry'
-    Check 'lock held: a box offers Retry' ($b -and $b.text -match 'Another PlasmaCoop program is running') $b.text
+    Check 'lock held: a box offers Retry' ($b -and $b.text -match 'Another FFTCalculator program is running') $b.text
     $again = WaitFor { Box } 15; Check '  Retry while it is still held asks again' $again
     $m.Dispose(); $null = Answer 'Retry'; Check '  Retry once it is free opens the wizard' (OnPage 'Browse')
     # Cancel before anything is installed
@@ -523,7 +523,7 @@ function Case-wizard {
     $null = OnPage 'Additional Tasks'; Press 'Next'; $null = OnPage 'Ready to Install'; Press 'Install'
     $f = WaitFor { $f = Form; if ($f -and (Btn $f 'Finish')) { $f } } 2400; if ($f) { Snap $f 'finished' }; Check 'the wizard reaches Finish' $f
     if ($f) {
-        Check '  and offers to start PlasmaCoop' ((KidsText $f) -match 'Completing' )
+        Check '  and offers to start FFTCalculator' ((KidsText $f) -match 'Completing' )
         Press 'Finish'; $rc = EndWizard; Check '  exit 0' ($rc -eq 0) "exit $rc"
         $w = WaitFor { $i = @(Get-Process pythonw -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }); [T]::Top() | Where-Object { $i -contains $_.Pid -and $_.Text } | Select-Object -First 1 } 400
         if ($w) { Start-Sleep 2; Snap $w 'started' }

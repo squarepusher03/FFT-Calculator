@@ -104,7 +104,7 @@ function AppProcs([string]$app) {
     $prog = (Join-Path $app 'program') + '\'
     @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prog, [StringComparison]::OrdinalIgnoreCase) })
 }
-function IsInno([string]$name) { return $name -match '^(unins\d{3}|_unins|_iu|PlasmaCoop-Setup|is-)' }
+function IsInno([string]$name) { return $name -match '^(unins\d{3}|_unins|_iu|FFTCalculator-Setup|is-)' }
 
 function Shot($w, [string]$name) {
     try {

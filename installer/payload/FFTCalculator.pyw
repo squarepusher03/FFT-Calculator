@@ -1,4 +1,4 @@
-r"""Start-menu launcher of an installed PlasmaCoop: runs app/event_ui.py as `python event_ui.py` would.
+r"""Start-menu launcher of an installed FFTCalculator: runs app/event_ui.py as `python event_ui.py` would.
 
 It runs under pythonw.exe, which has no console, so a failure before the window opens would show nothing. This
 catches it, writes the traceback to startup-error.log in the main folder (the parent of program\, where this file
@@ -18,7 +18,7 @@ def prepare_environment(here):
 	(THEMIS-FFT-CALCULATOR), holds what does: the settings file, tmp\, cache\ and, by default, data\."""
 	main_dir = os.path.dirname(here)
 	# The settings file sits in the main folder, outside the program files an upgrade replaces.
-	os.environ['PLASMACOOP_CONFIG'] = os.path.join(main_dir, 'plasmacoop_config.json')
+	os.environ['FFTCALCULATOR_CONFIG'] = os.path.join(main_dir, 'fftcalculator_config.json')
 	# The shortcut starts Python with -I, so the PC's PYTHON* variables do not affect it. The processes the window
 	# starts (output explorer, post-process verifier) run without -I, so the variables are removed for them.
 	for name in [n for n in os.environ if n.upper().startswith('PYTHON')]:
@@ -55,7 +55,7 @@ def prepare_environment(here):
 
 if __name__ == '__main__':
 	# The single-instance lock comes before anything else: so far only os and sys are imported. While another
-	# PlasmaCoop program holds the lock, take_or_exit says so and this exits having written nothing, not even a
+	# FFTCalculator program holds the lock, take_or_exit says so and this exits having written nothing, not even a
 	# .pyc. event_ui.py's own take_or_exit later finds the lock already held by this process.
 	bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
 	locked = False
@@ -86,8 +86,8 @@ if __name__ == '__main__':
 		try:
 			import ctypes
 			ctypes.windll.user32.MessageBoxW(
-				None, f'PlasmaCoop could not start.\n\n{text[-1800:]}' + (f'\nFull text: {log}' if log else ''),
-				'PlasmaCoop', 0x10)
+				None, f'FFTCalculator could not start.\n\n{text[-1800:]}' + (f'\nFull text: {log}' if log else ''),
+				'FFTCalculator', 0x10)
 		except Exception:  # noqa: BLE001
 			pass
 		sys.exit(1)

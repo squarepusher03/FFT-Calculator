@@ -14,7 +14,7 @@ _PRINT = ('import json, data_paths as d; print(json.dumps([d.DATA_ROOT, d.PICKLE
 
 def _paths(config_path):
 	"""data_paths as a fresh process sees it with this settings file (data_paths reads it once, at import)."""
-	env = dict(os.environ, PLASMACOOP_CONFIG=str(config_path))
+	env = dict(os.environ, FFTCALCULATOR_CONFIG=str(config_path))
 	out = subprocess.run([sys.executable, '-c', _PRINT], cwd=ROOT, env=env, capture_output=True, text=True,
 	                     check=True).stdout
 	return json.loads(out)
@@ -38,10 +38,10 @@ def test_no_settings_file_puts_every_folder_beside_it(tmp_path):
 def test_only_cdf_dir_set_puts_data_root_above_it(tmp_path):
 	"""Graham's own settings name only cdf_dir: the paths stay exactly what the old fixed default gave."""
 	cfg = tmp_path / 'cfg.json'
-	cfg.write_text(json.dumps({'cdf_dir': 'E:/PlasmaCoop/pydata'}))
-	old = app_config.native_path('E:/PlasmaCoop')
+	cfg.write_text(json.dumps({'cdf_dir': 'E:/FFTCalculator/pydata'}))
+	old = app_config.native_path('E:/FFTCalculator')
 	assert _paths(cfg) == [old, f'{old}/.serialized', f'{old}/corrupted.txt', f'{old}/.manifest', f'{old}/.binning',
-	                       f'{old}/batches', app_config.native_path('E:/PlasmaCoop/pydata')]
+	                       f'{old}/batches', app_config.native_path('E:/FFTCalculator/pydata')]
 
 
 def test_a_set_data_root_moves_every_working_folder_and_leaves_cdf_dir_alone(tmp_path):

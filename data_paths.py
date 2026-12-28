@@ -2,8 +2,7 @@
 
 Both folders come from app_config (data_root and cdf_dir) and are named the way
 this platform names them: 'E:/...' on Windows, '/mnt/e/...' on WSL/Linux, so
-main, ffttest, download, burst_times and the rest run on either platform
-without editing paths.
+every entry point runs on either platform without editing paths.
 
 DATA_DIR is the folder CDFs are downloaded to and read from.
 """

@@ -1,4 +1,4 @@
-# vmlab: PlasmaCoop's test VMs
+# vmlab: FFTCalculator's test VMs
 
 `vmlab` builds and drives test machines that are laid out unlike the development PC, so the app, its Setup and its
 uninstaller can be tried where nothing matches this PC: no E: or F: drive, DVD drives moved off D:, user names with
@@ -31,7 +31,7 @@ vm/vmlab check win11 check-all # ... any make.py target; the reports land in <la
 vm/vmlab-dryrun win11          # reset, Setup only into Downloads, install, one day of FFT work, uninstall (below)
 vm/vmlab run win11 -- cmd /c dir Q:\              # any command, as the test user (--admin, --desktop, --cwd)
 vm/vmlab push win11 dist\thing.exe "C:\Users\Public"   # files in
-vm/vmlab pull win11 "Q:\PlasmaCoop\installer_build\tests" .\results   # files out
+vm/vmlab pull win11 "Q:\FFTCalculator\installer_build\tests" .\results   # files out
 vm/vmlab up win11 --gui        # see the VM's screen and use it by hand
 vm/vmlab list                  # every profile, whether its VM exists, its snapshots
 ```
@@ -52,7 +52,7 @@ the desktop. `vmlab screenshot <profile>` shows what a headless VM is doing.
 Every VM also has an administrator, `vmlab`. Both accounts use the lab's password (`<lab>\vmlab.json`). The test user
 logs on to the desktop automatically, so `--desktop` runs and `check` happen on a real, visible desktop. A guest
 process started any other way runs in a session with no desktop. On Windows, `run --admin` runs as `vmlab` but not
-elevated: a Guest Additions logon under UAC gets the filtered token, as a double-clicked program would. PlasmaCoop's
+elevated: a Guest Additions logon under UAC gets the filtered token, as a double-clicked program would. FFTCalculator's
 Setup is per-user and needs no elevation.
 
 `vmlab snapshot` shuts the VM down first and saves its disks. VirtualBox cannot save a running VM's memory while
@@ -65,7 +65,7 @@ tells its disks apart by size.
 ## Where each OS comes from
 
 Downloads go in `<cdf_dir>\_vmlab_downloads\`, beside the installer build's `_installer_downloads`
-(`E:\PlasmaCoop\pydata\_vmlab_downloads` on Graham's PC). Windows ISOs are put in its `isos\` folder by hand. The file
+(`E:\FFTCalculator\pydata\_vmlab_downloads` on Graham's PC). Windows ISOs are put in its `isos\` folder by hand. The file
 name has to match the profile's `iso` pattern (`*Win*11*.iso`, `*Win*10*.iso`, `*Win*7*.iso`), or pass
 `vmlab build <profile> --iso <file>`.
 
@@ -83,12 +83,12 @@ Unactivated Windows works for testing: it shows a watermark and locks the person
 - **Windows 10 and 11** are what Setup supports (`MinVersion=10.0`, 64-bit). `vmlab check` runs the same
   `installer/make.py` targets as on this PC, under the Python the installer build downloaded (NuGet's `python`
   3.12.10, already checked against NuGet's SHA-512), with the repo's `installer\` copied into the test user's profile
-  and `cdf_dir` on the VM's first extra disk (`Q:\PlasmaCoop\pydata` on `win11`). Checks that need Graham's archive or
+  and `cdf_dir` on the VM's first extra disk (`Q:\FFTCalculator\pydata` on `win11`). Checks that need Graham's archive or
   the 11-23 parity baseline skip themselves, as on any other PC. `--with-stage` also copies the build's `stage\`
   (750 MB), for the matrix's file-by-file comparison.
 - **Windows 7** cannot run Setup: it says `MinVersion=10.0`, and Python 3.12 does not run on Windows 7. `vmlab check
   win7` runs Setup silently with a log and copies the log back, which shows what a Windows 7 user meets.
-- **Ubuntu**: PlasmaCoop has no Linux installer yet. `vmlab stage ubuntu2604` copies the app's source to the test
+- **Ubuntu**: FFTCalculator has no Linux installer yet. `vmlab stage ubuntu2604` copies the app's source to the test
   user's home, and `vmlab run` runs it. The VMs are ready for a Linux package when one exists.
 
 ## macOS
@@ -102,7 +102,7 @@ Apple-branded hardware, so a macOS VM on this Windows PC would break it. The way
 - **GitHub Actions' macOS runners**, free for public repositories and billed per minute for private ones.
 - **A rented cloud Mac** (AWS EC2 Mac, MacStadium, Scaleway), billed by the hour or day.
 
-PlasmaCoop has no macOS build yet either: Setup is Windows-only, and the app has not been run on macOS.
+FFTCalculator has no macOS build yet either: Setup is Windows-only, and the app has not been run on macOS.
 
 ## How a build works
 
@@ -221,7 +221,7 @@ Other notes:
     files through the ANSI code page (1252 here); the same CDF reads through its 8.3 short path
     (`cjk_path_cdf_test.txt` in the first run's folder). Fixed the same day: the app now reads CDFs with cdflib
     (`cdf_file.py`), below.
-  - **Installed in `Q:\PlasmaCoop` (`--dir`)**: the app downloaded 502 MB from CDAWeb itself, found the baseline's 2
+  - **Installed in `Q:\FFTCalculator` (`--dir`)**: the app downloaded 502 MB from CDAWeb itself, found the baseline's 2
     events (MMS1 B and E), and both `ffts.csv` are byte-identical to the 11-23 baseline, as are the two bins READMEs.
     The four PNGs differ only on the f_ce curve and its label (0 differing pixels farther than 3 px from it): the VM
     downloaded FGM, and this PC's E: has no MMS1 FGM for that day, so the baseline has no f_ce line. 24 of 25 checks.
@@ -233,7 +233,7 @@ Other notes:
 
 ## A dry run: install, FFT work, uninstall
 
-`vm/vmlab-dryrun <profile> [--day YYYY-MM-DD ...] [--dir Q:\PlasmaCoop] [--setup <exe>] [--baseline <folder>] [--no-reset] [--keep]` (`vm/dryrun.py`) does what a user on a fresh
+`vm/vmlab-dryrun <profile> [--day YYYY-MM-DD ...] [--dir Q:\FFTCalculator] [--setup <exe>] [--baseline <folder>] [--no-reset] [--keep]` (`vm/dryrun.py`) does what a user on a fresh
 PC would: the VM is reset to `base`; its isolation is checked (no host shared folder, no network drive, this PC's
 localhost unreachable, CDAWeb reachable); only the newest Setup goes in, to the test user's `Downloads`; Setup runs
 silently on the test user's desktop to its default folder; the installed app's own Python runs one day (default
@@ -257,7 +257,7 @@ path a user can take, in the test user's real desktop session (the host's instal
 
 - **0.** reset, isolation, canaries (user files next to the install, the database and in Documents), then the BEFORE snapshot.
 - **A.** install to the default folder; the dry run's FFT day fills the database.
-- **B.** a silent uninstall while the app runs must refuse (the lock: another PlasmaCoop program is running), and leave the install whole.
+- **B.** a silent uninstall while the app runs must refuse (the lock: another FFTCalculator program is running), and leave the install whole.
 - **C.** the wizard with the app running: confirm, the "is running" box (the app closed through its window, Retry),
   "Also delete the database?" No, "successfully removed".
 - **D.** reinstall: the kept database is used (data_root, its CDFs and bytes; the registry ID equals the database's ID
@@ -268,7 +268,7 @@ path a user can take, in the test user's real desktop session (the host's instal
 - **F.** `/DATAROOT` on `Q:\Datenbank Ω 数据` with a read-only file, a path past 260 characters, a CJK name, a hidden file
   and a junction out; silent `/DELETEDATABASE`; the junction's target survives.
 - **G.** Inno's temp copy cleaned up; the AFTER snapshot against BEFORE (profile, `Q:`, `R:`, HKCU, HKLM uninstall keys,
-  scheduled tasks, delete-on-reboot): nothing of PlasmaCoop's, Python's, Qt's, matplotlib's or Inno's left. Windows'
+  scheduled tasks, delete-on-reboot): nothing of FFTCalculator's, Python's, Qt's, matplotlib's or Inno's left. Windows'
   own records of what ran (UserAssist, MuiCache, Recent, `UFH\SHC`...) are listed apart, and so are the keys and tasks
   Windows and OneDrive add meanwhile.
 
@@ -290,7 +290,7 @@ which reads through `\\?\`. Report: `<lab>\runs\<profile>-uninstall-<time>\`: `r
 
 | File | What it is |
 |---|---|
-| `vmlab.py` | the command line (VirtualBox, guests, staging PlasmaCoop's checks) |
+| `vmlab.py` | the command line (VirtualBox, guests, staging FFTCalculator's checks) |
 | `vmlab.cmd`, `vmlab` | run it with the repo's venv from cmd/PowerShell, or from WSL (WSL paths are translated) |
 | `profiles.toml` | the machines |
 | `seeds.py` | `autounattend.xml`, the Windows provisioning settings, cloud-init's `user-data` |

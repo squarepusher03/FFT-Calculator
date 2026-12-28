@@ -1,4 +1,4 @@
-"""Run by an INSTALLED PlasmaCoop's own python.exe in a vmlab VM (vm/installer_test.py, S3): what that runtime is and
+"""Run by an INSTALLED FFTCalculator's own python.exe in a vmlab VM (vm/installer_test.py, S3): what that runtime is and
 what it loads, as JSON in <out>.
 
   <install>\\program\\python\\python.exe [-I] installed_probe.py <out.json>
@@ -17,7 +17,7 @@ r = {'version': sys.version.split()[0], 'executable': sys.executable, 'prefix': 
      'site_imported': 'site' in sys.modules, 'pythonpath_env': os.environ.get('PYTHONPATH')}
 r['dists'] = {d.metadata['Name']: d.version for d in md.distributions()}
 r['dist_paths'] = sorted({os.path.dirname(str(d._path)) for d in md.distributions() if hasattr(d, '_path')})
-for mod in ('plasmacoop_planted_user_site', 'plasmacoop_planted_pythonpath'):
+for mod in ('fftcalculator_planted_user_site', 'fftcalculator_planted_pythonpath'):
 	try:
 		__import__(mod)
 		r[mod] = 'IMPORTED from ' + sys.modules[mod].__file__

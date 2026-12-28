@@ -1,5 +1,5 @@
 #!/bin/bash
-# vmlab: makes a fresh Ubuntu cloud image into a PlasmaCoop test machine. cloud-init runs it once, as root, after it
+# vmlab: makes a fresh Ubuntu cloud image into an FFTCalculator test machine. cloud-init runs it once, as root, after it
 # has created the users and installed the packages (user-data's runcmd). Its settings come from /opt/vmlab/config.sh.
 # Progress goes to /var/log/vmlab-provision.log and to the serial port, which the host writes to a file: vmlab reads
 # 'VMLAB DONE ok' there and takes the VM's 'base' snapshot once cloud-init has powered the VM off.

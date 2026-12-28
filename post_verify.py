@@ -363,7 +363,7 @@ class Verifier:
 				files = pf.listing(probe, field, mode, list_start, list_end)
 				self.listings[(probe, field, mode)] = files
 				self.log(f'listed MMS{probe} {field} ({pf.INSTRUMENT[field]}/{mode}): {len(files)} file(s), '
-				         f'{sum(f["size"] for f in files) / 1e9:.2f} GB from {list_start:%Y-%m-%d} to '
+				         f'{sum(entry["size"] for entry in files) / 1e9:.2f} GB from {list_start:%Y-%m-%d} to '
 				         f'{list_end:%Y-%m-%d}')
 		self.extend_units()
 
@@ -374,26 +374,27 @@ class Verifier:
 			return
 		import post_verify_fetch as pf
 		with self.lock:
-			for d in self.days:
-				day_start = datetime.combine(d, datetime.min.time())
+			for day_date in self.days:
+				day_start = datetime.combine(day_date, datetime.min.time())
 				day_end = min(day_start + timedelta(days=1), self.end)
 				day_start = max(day_start, self.start)
 				if self.run is not None:
-					event_ends = [e['end_dt'] for e in self.run['events'] if e['start_dt'].date() == d]
+					event_ends = [event['end_dt'] for event in self.run['events']
+					              if event['start_dt'].date() == day_date]
 					day_end = max([day_end] + event_ends)
 				unit = []
 				for (probe, field, mode), files in self.listings.items():
-					indices = [i for i, f in enumerate(files) if day_start <= f['stamp'] < day_end]
+					indices = [i for i, listed in enumerate(files) if day_start <= listed['stamp'] < day_end]
 					if not indices:
-						before = [i for i, f in enumerate(files) if f['stamp'] < day_start]
-						after = [i for i, f in enumerate(files) if f['stamp'] >= day_end]
+						before = [i for i, listed in enumerate(files) if listed['stamp'] < day_start]
+						after = [i for i, listed in enumerate(files) if listed['stamp'] >= day_end]
 						indices = before[-2:] + after[:1]           # a request inside one file: it and its neighbours
 					else:
 						indices = list(range(max(indices[0] - 2, 0), min(indices[-1] + 2, len(files))))
 					for i in indices:
 						entry = files[i]
 						unit.append((entry['url'], pf.local_path(self.stage, probe, field, mode, entry), entry['size']))
-				self.units[d.isoformat()] = unit
+				self.units[day_date.isoformat()] = unit
 
 	def needs_download(self, day):
 		"""Whether the day (an ISO date) still needs its files: False once it is known to have no events, or has
@@ -406,8 +407,8 @@ class Verifier:
 		"""Stage each day's files in day order, staying under max_staged_gb ahead of the checks."""
 		import post_verify_fetch as pf
 		cap_bytes = self.job['max_staged_gb'] * 1e9
-		for d in self.days:
-			day = d.isoformat()
+		for day_date in self.days:
+			day = day_date.isoformat()
 			while not self.stop.is_set():
 				if not self.needs_download(day):
 					break
@@ -450,7 +451,7 @@ class Verifier:
 		reported, or the Run has ended. Downloads any files the day gained once the Run named its events."""
 		if self.run is None or self.day_state.get(day) not in ('staged', 'download failed'):
 			return False
-		event_indices = [i for i, e in enumerate(self.run['events']) if e['start_dt'].date().isoformat() == day]
+		event_indices = [i for i, event in enumerate(self.run['events']) if event['start_dt'].date().isoformat() == day]
 		if not (all(i in self.done for i in event_indices) or self.finished is not None):
 			return False
 		with self.lock:
@@ -598,8 +599,8 @@ class Verifier:
 		with self.lock:
 			needed = set()
 			if not final:
-				for d in self.days:
-					day = d.isoformat()
+				for day_date in self.days:
+					day = day_date.isoformat()
 					if day not in self.processed and self.needs_download(day):
 						needed.update(j[1] for j in self.units.get(day, []))
 		for src, dst in self.pending_keep:
@@ -608,7 +609,8 @@ class Verifier:
 			os.makedirs(os.path.dirname(dst), exist_ok=True)
 			shutil.move(src, dst)
 			self.staged.discard(src)
-		self.pending_keep = [(s, d) for s, d in self.pending_keep if os.path.exists(s)]
+		self.pending_keep = [(staged_path, kept_path) for staged_path, kept_path in self.pending_keep
+		                     if os.path.exists(staged_path)]
 		for path in list(self.staged):
 			if path in needed or path in self.keep:
 				continue
@@ -671,8 +673,8 @@ class Verifier:
 				time.sleep(POLL_S)
 				continue
 			checked_a_day = False
-			for d in self.days:
-				day = d.isoformat()
+			for day_date in self.days:
+				day = day_date.isoformat()
 				if day in self.processed:
 					continue
 				if not self.needs_download(day):
@@ -688,12 +690,12 @@ class Verifier:
 					checked_a_day = True
 				break                             # days are checked in order
 			if self.run is not None:
-				days_left = [d for d in self.days if d.isoformat() not in self.processed]
+				days_left = [day_date for day_date in self.days if day_date.isoformat() not in self.processed]
 				if not days_left and self.finished is not None:
 					break
 				if not checked_a_day:
-					self.state = 'verifying' if any(self.day_state[d.isoformat()] in ('staged', 'verifying')
-					                                 for d in days_left) else 'acquiring'
+					self.state = 'verifying' if any(self.day_state[day_date.isoformat()] in ('staged', 'verifying')
+					                                 for day_date in days_left) else 'acquiring'
 			else:
 				self.state = 'acquiring (waiting for Run)'
 			self.write_status()
@@ -747,5 +749,5 @@ def main(argv):
 
 if __name__ == '__main__':
 	import instance_lock
-	instance_lock.take_or_exit('PlasmaCoop verifier')   # the window's lock when the window started it, else its own
+	instance_lock.take_or_exit('FFTCalculator verifier')   # the window's lock when the window started it, else its own
 	sys.exit(main(sys.argv))

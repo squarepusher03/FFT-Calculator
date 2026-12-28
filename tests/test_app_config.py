@@ -1,4 +1,4 @@
-"""The settings file (app_config). conftest gives each test its own file through PLASMACOOP_CONFIG."""
+"""The settings file (app_config). conftest gives each test its own file through FFTCALCULATOR_CONFIG."""
 import json
 import os
 
@@ -50,11 +50,11 @@ def test_update_merges_into_one_section():
 
 
 @pytest.mark.parametrize('given, nt, expected', [
-	('E:/PlasmaCoop/pydata', False, '/mnt/e/PlasmaCoop/pydata'),
-	('E:\\PlasmaCoop\\pydata', False, '/mnt/e/PlasmaCoop/pydata'),
-	('/mnt/e/PlasmaCoop/pydata', True, 'E:/PlasmaCoop/pydata'),
-	('E:/PlasmaCoop/pydata', True, 'E:/PlasmaCoop/pydata'),
-	('/mnt/e/PlasmaCoop/pydata', False, '/mnt/e/PlasmaCoop/pydata'),
+	('E:/FFTCalculator/pydata', False, '/mnt/e/FFTCalculator/pydata'),
+	('E:\\FFTCalculator\\pydata', False, '/mnt/e/FFTCalculator/pydata'),
+	('/mnt/e/FFTCalculator/pydata', True, 'E:/FFTCalculator/pydata'),
+	('E:/FFTCalculator/pydata', True, 'E:/FFTCalculator/pydata'),
+	('/mnt/e/FFTCalculator/pydata', False, '/mnt/e/FFTCalculator/pydata'),
 	('/home/x/pydata', False, '/home/x/pydata'),
 ])
 def test_native_path_names_the_same_folder_per_platform(given, nt, expected):
@@ -71,13 +71,13 @@ def test_an_unmounted_wsl_drive_is_refused(monkeypatch):
 	monkeypatch.setattr(app_config.os, 'name', 'posix')
 	monkeypatch.setattr(app_config.os.path, 'ismount', lambda p: False)
 	with pytest.raises(OSError, match='not mounted'):
-		app_config.require_drive('/mnt/q/PlasmaCoop/pydata')
+		app_config.require_drive('/mnt/q/FFTCalculator/pydata')
 	app_config.require_drive('/home/somewhere/pydata')          # not a drive path: nothing to check
 
 
 def test_grahams_settings_file_downloads_cdfs_to_the_e_drive_folder():
 	"""Graham: "my config should say CDFs are downloaded to that E: drive folder"."""
-	with open(os.path.join(REPO, 'plasmacoop_config.json')) as fh:
+	with open(os.path.join(REPO, 'fftcalculator_config.json')) as fh:
 		saved = json.load(fh)
-	assert saved['cdf_dir'] == 'E:/PlasmaCoop/pydata'
+	assert saved['cdf_dir'] == 'E:/FFTCalculator/pydata'
 	assert saved['download'] == {'source': 'cdaweb', 'concurrent': 8}

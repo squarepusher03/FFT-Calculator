@@ -335,4 +335,4 @@ def test_an_unmounted_drive_downloads_nothing(monkeypatch):
 	monkeypatch.setattr(app_config.os.path, 'ismount', lambda p: False)
 	with pytest.raises(OSError):
 		cdaweb.download('scm', 'scb', (1,), datetime(2019, 8, 16, 7, 0), datetime(2019, 8, 16, 7, 30),
-		                '/mnt/q/PlasmaCoop/pydata', log=lambda *a: None)
+		                '/mnt/q/FFTCalculator/pydata', log=lambda *a: None)

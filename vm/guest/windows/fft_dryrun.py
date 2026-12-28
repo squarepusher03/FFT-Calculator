@@ -1,4 +1,4 @@
-"""The FFT part of a VM dry run: an INSTALLED PlasmaCoop, its own Python and app code, does what the event window
+"""The FFT part of a VM dry run: an INSTALLED FFTCalculator, its own Python and app code, does what the event window
 does for one day (Find events with the download offer accepted, then Run), with the install's own settings file, so
 the CDFs come fresh from CDAWeb into the install's own data folder. Nothing from the host is in the VM to compare
 with: vm/dryrun.py copies the output out and compares it there, byte for byte, with the 11-23 baseline.
@@ -35,7 +35,7 @@ def setup(install):
 	import runpy
 	program = os.path.join(install, 'program')
 	assert os.path.normcase(sys.executable).startswith(os.path.normcase(install)), (sys.executable, install)
-	runpy.run_path(os.path.join(program, 'PlasmaCoop.pyw'), run_name='launcher')['prepare_environment'](program)
+	runpy.run_path(os.path.join(program, 'FFTCalculator.pyw'), run_name='launcher')['prepare_environment'](program)
 	os.environ.setdefault('MPLBACKEND', 'Agg')
 
 

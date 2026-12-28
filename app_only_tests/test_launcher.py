@@ -1,5 +1,5 @@
 """Starting the app: event_ui.py imports nothing heavy at the top (every FFT worker re-imports the script that
-started the program), and the one lock (instance_lock: a named Windows mutex) lets exactly one PlasmaCoop program
+started the program), and the one lock (instance_lock: a named Windows mutex) lets exactly one FFTCalculator program
 change its files at a time. A program is all its processes: what a holder starts shares its lock. Off Windows the
 lock is a no-op, so the lock tests run only on Windows (the VM)."""
 import os
@@ -17,7 +17,7 @@ windows_only = os.name == 'nt'
 
 
 def _env(**extra):
-	"""An environment for a separate program: PLASMACOOP_LOCK left out, so it does not share our lock."""
+	"""An environment for a separate program: FFTCALCULATOR_LOCK left out, so it does not share our lock."""
 	env = {k: v for k, v in os.environ.items() if k != instance_lock.ENV}
 	env.update(extra)
 	return env
@@ -116,5 +116,5 @@ def test_the_app_refuses_to_start_while_another_program_holds_the_lock():
 			a.stdin.flush()
 			a.wait(30)
 	assert out.returncode == instance_lock.BUSY_EXIT, (out.returncode, out.stderr[-2000:])
-	assert 'Another PlasmaCoop program is running' in out.stderr
+	assert 'Another FFTCalculator program is running' in out.stderr
 	assert took < 60, f'a refused start ends at once, not after {took:.0f} s'

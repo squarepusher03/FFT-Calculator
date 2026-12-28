@@ -5,6 +5,7 @@ MEMORY/
 Plans/
 HANDOFF_*.md
 REFACTOR_STAGES.md
+READABILITY.md
 
 # Generated output
 out/
@@ -18,3 +19,6 @@ _wsl_scratch/
 
 # IDE config (already-tracked files stay tracked; this only stops new ones)
 .idea/
+
+# The app log (app_log.py) in its default folder, when turned on
+logs/

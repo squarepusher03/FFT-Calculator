@@ -11,7 +11,7 @@ Steps (each recorded in <build>/tests/check_<time>/report.json; exit 0 only if e
   reinstall  Setup again over the install: the settings file kept, python\\ replaced
   uninstall  silent: program, shortcuts and registry keys gone; the data folder untouched; no process left
 
-It refuses to run while PlasmaCoop is installed for this user: a test install shares the AppId, so it would take over
+It refuses to run while FFTCalculator is installed for this user: a test install shares the AppId, so it would take over
 that install's shortcuts and uninstall entry. Whatever happens, a test install it made is uninstalled at the end.
 """
 import ctypes
@@ -44,10 +44,10 @@ def prog(app, *parts):
 
 
 def settings_of(app):
-	return os.path.join(app, 'plasmacoop_config.json')
+	return os.path.join(app, 'fftcalculator_config.json')
 
 
-ID_FILE = '.plasmacoop_install_id'
+ID_FILE = '.fftcalculator_install_id'
 
 
 def db_folder(chosen):
@@ -57,10 +57,10 @@ def db_folder(chosen):
 
 
 def install_id():
-	"""The install ID the registry remembers (HKCU\\Software\\PlasmaCoop InstallId), or None."""
+	"""The install ID the registry remembers (HKCU\\Software\\FFTCalculator InstallId), or None."""
 	import winreg
 	try:
-		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\PlasmaCoop') as k:
+		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\FFTCalculator') as k:
 			return winreg.QueryValueEx(k, 'InstallId')[0]
 	except OSError:
 		return None
@@ -117,8 +117,8 @@ def shortcuts():
 		'foreach ($p in @("start", "desktop")) {'
 		' $d = if ($p -eq "start") { "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs" }'
 		'      else { [Environment]::GetFolderPath("Desktop") };'
-		' $f = Join-Path $d "PlasmaCoop.lnk";'
-		' if (Test-Path -LiteralPath $f) { $s = $sh.Namespace($d).ParseName("PlasmaCoop.lnk").GetLink;'
+		' $f = Join-Path $d "FFTCalculator.lnk";'
+		' if (Test-Path -LiteralPath $f) { $s = $sh.Namespace($d).ParseName("FFTCalculator.lnk").GetLink;'
 		'  $r[$p] = @{target = $s.Path; args = $s.Arguments; dir = $s.WorkingDirectory; file = $f} } else { $r[$p] = $null } };'
 		'$r | ConvertTo-Json -Compress')
 
@@ -267,7 +267,7 @@ def window_step(chk, app, start_lnk):
 
 def why_not_now():
 	"""Why make check must not run now (it would take over something of a real install), or None.
-	A test copy installs under the same AppId, writes HKCU\\Software\\PlasmaCoop and the PlasmaCoop shortcuts, and
+	A test copy installs under the same AppId, writes HKCU\\Software\\FFTCalculator and the FFTCalculator shortcuts, and
 	removes them all when it is uninstalled."""
 	info = make.installed()
 	if info:
@@ -275,17 +275,17 @@ def why_not_now():
 		if os.path.normcase(info['location']).startswith(tests):
 			return (f'A test copy from an interrupted make check is still installed ({info["location"]}).\n'
 			        'Remove it with  make uninstall , then run  make check  again.')
-		return (f'PlasmaCoop {info["version"]} is installed for this user in {info["location"]}.\n'
+		return (f'FFTCalculator {info["version"]} is installed for this user in {info["location"]}.\n'
 		        'make check installs a test copy under the same AppId, which would take over that install. '
 		        'Run  make uninstall  first (your data folder stays), then  make check  again.')
 	left = []
-	if hkcu_exists(r'Software\PlasmaCoop'):
-		left.append('the registry key HKCU\\Software\\PlasmaCoop (the remembered data folder)')
+	if hkcu_exists(r'Software\FFTCalculator'):
+		left.append('the registry key HKCU\\Software\\FFTCalculator (the remembered data folder)')
 	lnk = shortcuts() or {}
-	left += [f'a PlasmaCoop shortcut on the {"Start menu" if k == "start" else "desktop"}' for k in ('start', 'desktop')
+	left += [f'an FFTCalculator shortcut on the {"Start menu" if k == "start" else "desktop"}' for k in ('start', 'desktop')
 	         if lnk.get(k)]
 	if left:
-		return ('PlasmaCoop is not installed, but ' + ' and '.join(left) + ' exists. make check would overwrite it '
+		return ('FFTCalculator is not installed, but ' + ' and '.join(left) + ' exists. make check would overwrite it '
 		        'and then delete it. Remove it (or rename it) first, then run  make check  again.')
 	return None
 
@@ -332,16 +332,16 @@ def _main(_argv, sess):
 	try:
 		# refusals, while nothing is installed
 		bad = next(f'{d}:\\' for d in reversed(string.ascii_uppercase[3:]) if not os.path.exists(f'{d}:\\'))
-		for name, d, root in (('bad drive', os.path.join(out, 'refused_bad_drive', FOLDER), bad + 'nope\\PlasmaCoop'),
+		for name, d, root in (('bad drive', os.path.join(out, 'refused_bad_drive', FOLDER), bad + 'nope\\FFTCalculator'),
 		                      ('database inside the program files', os.path.join(out, 'refused_inside', FOLDER),
 		                       os.path.join(out, 'refused_inside', FOLDER, 'program', 'data'))):
 			rc = run_setup(setup, f'/DIR={d}', f'/DATAROOT={root}', f'/LOG={d}.log')
-			chk.step(f'refused: {name}', rc != 0 and not os.path.exists(prog(d, 'PlasmaCoop.pyw'))
+			chk.step(f'refused: {name}', rc != 0 and not os.path.exists(prog(d, 'FFTCalculator.pyw'))
 			         and make.installed() is None, rc=rc)
 
 		t = time.monotonic()
 		rc = run_setup(setup, f'/DIR={app}', f'/DATAROOT={chosen}', f'/LOG={os.path.join(out, "install.log")}')
-		chk.step('silent install', rc == 0 and os.path.exists(prog(app, 'PlasmaCoop.pyw')), rc=rc,
+		chk.step('silent install', rc == 0 and os.path.exists(prog(app, 'FFTCalculator.pyw')), rc=rc,
 		         seconds=round(time.monotonic() - t, 1))
 		if rc != 0:
 			return 1
@@ -359,18 +359,18 @@ def _main(_argv, sess):
 		start = lnk.get('start') or {}
 		chk.step('Start-menu shortcut -> installed pythonw + launcher',
 		         os.path.normcase(start.get('target', '')) == os.path.normcase(pyw)
-		         and start.get('args', '').strip() == f'-I "{prog(app, "PlasmaCoop.pyw")}"', shortcut=start)
+		         and start.get('args', '').strip() == f'-I "{prog(app, "FFTCalculator.pyw")}"', shortcut=start)
 		chk.step('desktop shortcut', bool(lnk.get('desktop')))
 		info = make.installed() or {}
 		chk.step('uninstall entry, version ' + version, info.get('version') == version, entry=info)
-		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\PlasmaCoop') as k:
-			chk.step('HKCU\\Software\\PlasmaCoop DataRoot', winreg.QueryValueEx(k, 'DataRoot')[0] == want)
+		with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\FFTCalculator') as k:
+			chk.step('HKCU\\Software\\FFTCalculator DataRoot', winreg.QueryValueEx(k, 'DataRoot')[0] == want)
 
 		window_step(chk, app, start)
 
 		lf = os.path.join(out, 'launcher_failure', 'program')     # a copy of program\\ whose event_ui.py cannot import
 		os.makedirs(os.path.join(lf, 'app'))
-		shutil.copy2(prog(app, 'PlasmaCoop.pyw'), lf)
+		shutil.copy2(prog(app, 'FFTCalculator.pyw'), lf)
 		with open(os.path.join(lf, 'app', 'event_ui.py'), 'w') as fh:
 			fh.write('"""Broken on purpose by make check."""\nimport module_that_does_not_exist\n')
 		subprocess.run([prog(app, 'python', 'python.exe'), os.path.join(HERE, 'launcher_failure.py'), lf])
@@ -424,7 +424,7 @@ def _main(_argv, sess):
 		         left=os.listdir(app) if os.path.exists(app) else [])
 		lnk = shortcuts()
 		chk.step('uninstall: shortcuts gone', not lnk.get('start') and not lnk.get('desktop'))
-		chk.step('uninstall: HKCU\\Software\\PlasmaCoop gone', not hkcu_exists(r'Software\PlasmaCoop'))
+		chk.step('uninstall: HKCU\\Software\\FFTCalculator gone', not hkcu_exists(r'Software\FFTCalculator'))
 		chk.step('uninstall: data folder untouched', snapshot(data) == data_before, files=len(data_before))
 		chk.step('no process left from the test install', not processes_under(os.path.dirname(app)))
 	except Exception as exc:  # noqa: BLE001 -- a crash in the check is a failed check, recorded

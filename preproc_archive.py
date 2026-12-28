@@ -64,7 +64,7 @@ each reader asks the archive before it opens a file, so discovery, seams, manife
 CDF is on disk, archived, or both. A row stands for a path only while an on-disk CDF of that name, if there is one,
 still has the size and mtime the row was read from.
 
-The archive is off unless the settings file turns it on (app_config archive.enabled); PLASMACOOP_ARCHIVE=off|on|keep
+The archive is off unless the settings file turns it on (app_config archive.enabled); FFTCALCULATOR_ARCHIVE=off|on|keep
 overrides it for one process tree (keep: archive, but never delete a CDF). Off, nothing here opens a database.
 
 Only stdlib + numpy at import time: every FFT worker imports this through ffttest.
@@ -147,8 +147,8 @@ class Archived(NamedTuple):
 # ---------------------------------------------------------------------------
 
 def _setting():
-	"""(enabled, delete_cdfs): the environment's PLASMACOOP_ARCHIVE over the settings file."""
-	env = (os.environ.get('PLASMACOOP_ARCHIVE') or '').strip().lower()
+	"""(enabled, delete_cdfs): the environment's FFTCALCULATOR_ARCHIVE over the settings file."""
+	env = (os.environ.get('FFTCALCULATOR_ARCHIVE') or '').strip().lower()
 	if env == 'off':
 		return False, False
 	if env == 'on':
@@ -289,7 +289,8 @@ def _check_version(conn, db, write=False):
 	if key in _checked_versions:
 		return
 	if _has_table(conn):
-		missing = [c for c in _COLUMNS if c not in {r[1] for r in conn.execute(f'PRAGMA table_info({table()})')}]
+		missing = [column for column in _COLUMNS
+		           if column not in {info_row[1] for info_row in conn.execute(f'PRAGMA table_info({table()})')}]
 		if missing:
 			raise ArchiveVersionError(
 				f'{db}: table {table()} lacks {missing}: it was written before the digests were added (2026-11-03). '
@@ -352,13 +353,13 @@ def encode_time(t):
 		return b''
 	if np.any(t % 1000):
 		raise ValueError('sample times are expected in whole microseconds')
-	us = t // 1000
-	steps = np.diff(us)
+	t_us = t // 1000
+	steps = np.diff(t_us)
 	escape = (steps < 0) | (steps >= TIME_ESCAPE)
 	escaped = steps[escape].astype('<i8')
 	step_bytes = np.where(escape, TIME_ESCAPE, steps).astype(np.uint8)
 	payload = np.uint32(escaped.size).astype('<u4').tobytes() + escaped.tobytes() + step_bytes.tobytes()
-	return np.int64(us[0]).astype('<i8').tobytes() + zlib.compress(payload, 6)
+	return np.int64(t_us[0]).astype('<i8').tobytes() + zlib.compress(payload, 6)
 
 
 def decode_time(blob, version=None):
@@ -824,10 +825,10 @@ def _lookup(path, cols=()):
 	meta = {col: row[col] for col in _META}
 	values = tuple(row[col] for col in cols)
 	try:
-		st = os.stat(path)
+		file_stat = os.stat(path)
 	except OSError:
 		return meta, values
-	if (st.st_size, st.st_mtime_ns) != (meta['cdf_size'], meta['cdf_mtime_ns']):
+	if (file_stat.st_size, file_stat.st_mtime_ns) != (meta['cdf_size'], meta['cdf_mtime_ns']):
 		return None
 	return meta, values
 
@@ -996,7 +997,7 @@ def _verify_rows(db, version, where, args, log, cancelled, attempts, pause, labe
 		                    args).fetchall()
 		if resume:
 			position = out['started_after'] = _scan_position(conn, tbl)
-			rows = [r for r in rows if r[0] > position] + [r for r in rows if r[0] <= position]
+			rows = [entry for entry in rows if entry[0] > position] + [entry for entry in rows if entry[0] <= position]
 		out['rows'] = len(rows)
 		n_unchecked = sum(not _done((db, tbl, rowid, name), since) for rowid, name in rows)
 		if not n_unchecked:
@@ -1022,10 +1023,10 @@ def _verify_rows(db, version, where, args, log, cancelled, attempts, pause, labe
 				out['skipped'] += 1
 				reached = rowid
 				continue
-			verdict, mb, why = _check_row(conn, db, tbl, root, cols, rowid, name, attempts)
+			verdict, read_mb, why = _check_row(conn, db, tbl, root, cols, rowid, name, attempts)
 			if verdict == 'intact':
 				out['intact'] += 1
-				out['MB'] += mb
+				out['MB'] += read_mb
 			elif verdict == 'unreadable':
 				out['unreadable'] += 1
 				log(f'  {name}: could not be read from the drive ({why}); kept, checked again next time.')

@@ -1,7 +1,7 @@
 """The launcher's failure path, with no box on screen: run by the INSTALLED python.exe on a copy of the launcher
 whose app/event_ui.py cannot import. MessageBoxW is replaced, so the text it would show is recorded instead.
 
-  <install>\\program\\python\\python.exe launcher_failure.py <a program\\ folder holding PlasmaCoop.pyw and app\\event_ui.py>
+  <install>\\program\\python\\python.exe launcher_failure.py <a program\\ folder holding FFTCalculator.pyw and app\\event_ui.py>
 
 Writes <folder>/result.json: exit code, the box's text, whether startup-error.log was written (in the folder above, the
 main folder, as the launcher does), QT_PLUGIN_PATH ours.
@@ -20,7 +20,7 @@ if __name__ == '__main__':
 	os.environ['QT_PLUGIN_PATH'] = nowhere + r'\some\other\qt\plugins'     # another program's Qt, on no real drive
 	code = None
 	try:
-		runpy.run_path(os.path.join(here, 'PlasmaCoop.pyw'), run_name='__main__')
+		runpy.run_path(os.path.join(here, 'FFTCalculator.pyw'), run_name='__main__')
 	except SystemExit as exc:
 		code = exc.code
 	log = os.path.join(os.path.dirname(here), 'startup-error.log')

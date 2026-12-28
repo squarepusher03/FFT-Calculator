@@ -1,5 +1,5 @@
 @echo off
-rem PlasmaCoop installer tasks for cmd and PowerShell, no make needed (the Makefile does the same in WSL):
+rem FFTCalculator installer tasks for cmd and PowerShell, no make needed (the Makefile does the same in WSL):
 rem   make installer ^| make install ^| make uninstall ^| make check ^| make clean     (PowerShell: .\make ...)
 rem Another venv: set VENV=D:\x\.venv first.
 setlocal

@@ -18,7 +18,7 @@ with only the Setup and this test's scripts put in:
   F. install with /DATAROOT on Q: (a Greek and CJK folder name); the database gets a read-only corrupted.txt, a path
      past 260 characters, a CJK file name, a hidden file and a junction to a folder outside it; silent /DELETEDATABASE:
      the database goes, the junction's target survives
-  G. Inno's temp copy cleaned up; the AFTER snapshot compared with BEFORE: nothing of PlasmaCoop's, Python's, Qt's,
+  G. Inno's temp copy cleaned up; the AFTER snapshot compared with BEFORE: nothing of FFTCalculator's, Python's, Qt's,
      matplotlib's or Inno's may be left (Windows' own records of what ran are listed apart); canaries unchanged
 
 Every dialog is answered by vm/guest/windows/uninstall_ui.ps1 through UI Automation, by a rule on its text; each is
@@ -62,18 +62,18 @@ vmlab.WindowsGuest._gc = _gc_retrying
 DAY = '2017-03-15'
 DB_Q = 'Q:\\Datenbank \u03a9 \u6570\u636e'                 # Q:\Datenbank Ω 数据
 OUTSIDE = 'Q:\\outside target \u03a9'                      # the junction's target, outside the database
-CANARY_NAMES = ('Programs\\Other App\\notes.txt', 'Q:\\PlasmaCoop notes \u03a9\\keep.txt',
+CANARY_NAMES = ('Programs\\Other App\\notes.txt', 'Q:\\FFTCalculator notes \u03a9\\keep.txt',
                 'Documents\\THEMIS-FFT-CALCULATOR results\\keep.txt')
 RULE = {
 	'confirm': {'id': 'confirm', 'match': '(?i)completely remove', 'press': 'Yes', 'required': True},
-	'running': {'id': 'running', 'match': '(?i)another plasmacoop program is running', 'press': 'Retry', 'action': 'close_app', 'required': True},
+	'running': {'id': 'running', 'match': '(?i)another fftcalculator program is running', 'press': 'Retry', 'action': 'close_app', 'required': True},
 	'keep': {'id': 'db_no', 'match': '(?i)also delete the database', 'press': 'No', 'required': True},
 	'delete': {'id': 'db_yes', 'match': '(?i)also delete the database', 'press': 'Yes', 'required': True},
 	'held': {'id': 'held', 'match': '(?i)cannot be deleted now', 'press': 'Retry', 'action': 'release_hold', 'required': True},
 	'done': {'id': 'done', 'match': '(?i)successfully removed', 'press': 'OK', 'required': True},
 }
 # What a leftover of this app looks like, in a path, a registry key, a value's name or data.
-OURS = re.compile(r'plasmacoop|themis|unins\d{3}|\\_unins|\\_iu[^\\]*\.tmp|\\is-[0-9a-z]{4,}[0-9a-z-]*\.tmp|pythonw?\b|'
+OURS = re.compile(r'fftcalculator|themis|unins\d{3}|\\_unins|\\_iu[^\\]*\.tmp|\\is-[0-9a-z]{4,}[0-9a-z-]*\.tmp|pythonw?\b|'
                   r'python3|\.pyc\b|__pycache__|matplotlib|spacepy|astropy|pyspedas|pytplot|cdflib|cdaweb|numpy|scipy|'
                   r'pandas|hdf5|pyqt|qt5|qtproject|trolltech|datenbank \u03c9|\\pip\\|setup-20\d\d', re.I)
 # Windows' own bookkeeping of what ran or was opened: listed, not counted as the uninstaller's.
@@ -123,11 +123,11 @@ if ($r.exists) {{
   $r.cdfs = $cdf.Count
   $r.cdf_bytes = ($cdf | ForEach-Object {{ (New-Object IO.FileInfo $_).Length }} | Measure-Object -Sum).Sum
   $r.first_cdf = $(if ($cdf) {{ ($cdf | Sort-Object | Select-Object -First 1).Substring(4) }} else {{ $null }})
-  $id = Join-Path $root '.plasmacoop_install_id'
+  $id = Join-Path $root '.fftcalculator_install_id'
   $r.id_file = $(if (Test-Path -LiteralPath $id) {{ (Get-Content -LiteralPath $id -Raw).Trim() }} else {{ $null }})
 }}
-$r.id_reg = (Get-ItemProperty 'HKCU:\\Software\\PlasmaCoop' -ErrorAction SilentlyContinue).InstallId
-$r.data_root_reg = (Get-ItemProperty 'HKCU:\\Software\\PlasmaCoop' -ErrorAction SilentlyContinue).DataRoot
+$r.id_reg = (Get-ItemProperty 'HKCU:\\Software\\FFTCalculator' -ErrorAction SilentlyContinue).InstallId
+$r.data_root_reg = (Get-ItemProperty 'HKCU:\\Software\\FFTCalculator' -ErrorAction SilentlyContinue).DataRoot
 """, timeout=900)
 
 
@@ -299,7 +299,7 @@ def snapshot(g, s, dest, work, tag, roots):
 def main(argv):
 	ap = argparse.ArgumentParser(prog='vmlab-uninstall-test', description=__doc__.split('\n\n')[0])
 	ap.add_argument('profile')
-	ap.add_argument('--setup', help='this PlasmaCoop-Setup-*.exe (on this PC) instead of the newest build')
+	ap.add_argument('--setup', help='this FFTCalculator-Setup-*.exe (on this PC) instead of the newest build')
 	ap.add_argument('--keep', action='store_true', help='leave the VM running afterwards')
 	ap.add_argument('--no-fft', action='store_true',
 	                help='no FFT day (CDAWeb unreachable): the database gets stand-in CDF files, and D checks only that '
@@ -308,7 +308,7 @@ def main(argv):
 	args = ap.parse_args(argv)
 	lab, p = vmlab.find_lab(args.lab), vmlab.profile(args.profile)
 	if p['os'] != 'windows':
-		raise Fail('PlasmaCoop\'s Setup is Windows-only.')
+		raise Fail('FFTCalculator\'s Setup is Windows-only.')
 	make = vmlab._installer_make()
 	baseline = os.path.join(make.DATA_HOME, REFERENCE)
 	setup_host = args.setup or make.newest_setup()
@@ -330,7 +330,7 @@ def main(argv):
 		g = vmlab.reset(lab, p)
 		before = state(g)
 		profile = before['profile']
-		s.check('0: nothing installed', before.get('entry') is None and not before.get('hkcu_plasmacoop'),
+		s.check('0: nothing installed', before.get('entry') is None and not before.get('hkcu_fftcalculator'),
 		        user=before.get('user'), profile=profile)
 		iso = report['isolation'] = isolation(g)
 		s.check('0: isolated (no shared folder, no network drive, this PC\'s localhost unreachable)',
@@ -409,11 +409,11 @@ $r = @{{ ok = $true }}
 		        window=start.get('window'), processes=pb.get('app_processes'))
 		rb = run_of(res, 'B_silent')
 		b_log = read_text(g, f'{work}\\B_uninstall.log')
-		s.check('B: the silent uninstall refused: the one lock, another PlasmaCoop program running',
-		        'Refused: Another PlasmaCoop program is running' in b_log, exit_code=rb.get('exit_code'),
+		s.check('B: the silent uninstall refused: the one lock, another FFTCalculator program running',
+		        'Refused: Another FFTCalculator program is running' in b_log, exit_code=rb.get('exit_code'),
 		        log=[x for x in b_log.splitlines() if 'Refused' in x][:2])
 		s.check('B: after the refusal the install is whole (entry, program\\, unins000.exe, settings, shortcuts, key)',
-		        all(pa.get(k) for k in ('entry', 'program', 'unins', 'settings', 'start_menu_lnk', 'desktop_lnk', 'hkcu_plasmacoop')),
+		        all(pa.get(k) for k in ('entry', 'program', 'unins', 'settings', 'start_menu_lnk', 'desktop_lnk', 'hkcu_fftcalculator')),
 		        after=pa)
 		s.check('B: no dialog in the silent run, nothing left running of the uninstaller',
 		        not rb.get('dialogs') and not rb.get('uninstaller_left'), dialogs=rb.get('dialogs'), left=rb.get('uninstaller_left'))
@@ -429,10 +429,10 @@ $r = @{{ ok = $true }}
 		s.check('C: no unexpected dialog, none missing', rc_.get('unexpected') == 0 and not rc_.get('missing_required')
 		        and not rc_.get('timed_out'), unexpected=rc_.get('unexpected'), missing=rc_.get('missing_required'))
 		gone = state(g, app)
-		s.check('C: entry, program\\, unins000.exe, settings, shortcuts and HKCU\\Software\\PlasmaCoop gone',
+		s.check('C: entry, program\\, unins000.exe, settings, shortcuts and HKCU\\Software\\FFTCalculator gone',
 		        gone.get('entry') is None and not gone.get('program_exists') and not gone.get('unins') and
 		        not gone.get('settings_exists') and not gone.get('start_menu_lnk') and not gone.get('desktop_lnk') and
-		        not gone.get('hkcu_plasmacoop'), top=gone.get('top'))
+		        not gone.get('hkcu_fftcalculator'), top=gone.get('top'))
 		s.check('C: no process left from the install folder', not gone.get('processes'), left=gone.get('processes'))
 		db_c = report['db_after_C'] = census(g, data)
 		s.check('C: the database kept whole: same files, bytes and ID', db_c.get('exists') and
@@ -494,11 +494,11 @@ $r = @{{ ok = $true }}
 		s.check('E: no unexpected dialog, none missing', re_.get('unexpected') == 0 and not re_.get('missing_required')
 		        and not re_.get('timed_out'), unexpected=re_.get('unexpected'), missing=re_.get('missing_required'))
 		gone = guest_json(g, f'$r = @{{ app = (Test-Path -LiteralPath {_ps_quote(app)}); held = [IO.File]::Exists({_ps_quote(held)});'
-		                     f' entry = (Test-Path -LiteralPath {_ps_quote(APP_KEY)}); key = (Test-Path "HKCU:\\Software\\PlasmaCoop") }}')
+		                     f' entry = (Test-Path -LiteralPath {_ps_quote(APP_KEY)}); key = (Test-Path "HKCU:\\Software\\FFTCalculator") }}')
 		s.check('E: the held file and the whole THEMIS-FFT-CALCULATOR folder are gone; entry and key too',
 		        not any(gone.values()), left=gone)
 		pend = [x for x in pending(g) if OURS.search(x)]
-		s.check('E: no delete-on-reboot queued for anything of PlasmaCoop\'s', not pend, pending=pend[:5])
+		s.check('E: no delete-on-reboot queued for anything of FFTCalculator\'s', not pend, pending=pend[:5])
 
 		# ---------------------------------------------- F. a database on Q:, odd files and a link; /DELETEDATABASE
 		say(f'F. Installing with the database in {DB_Q}; odd files and a junction; silent /DELETEDATABASE...')
@@ -537,7 +537,7 @@ $r = @{{ readonly = (([IO.File]::GetAttributes("$db\\corrupted.txt") -band 1) -e
 		logs.append('F_uninstall.log')
 		after_f = guest_json(g, f"""
 $r = @{{ db = (Test-Path -LiteralPath {_ps_quote(DB_Q)}); app = (Test-Path -LiteralPath {_ps_quote(app)});
-        entry = (Test-Path -LiteralPath {_ps_quote(APP_KEY)}); key = (Test-Path 'HKCU:\\Software\\PlasmaCoop');
+        entry = (Test-Path -LiteralPath {_ps_quote(APP_KEY)}); key = (Test-Path 'HKCU:\\Software\\FFTCalculator');
         outside = (Test-Path -LiteralPath {_ps_quote(OUTSIDE + chr(92) + 'sentinel.txt')}) }}
 if ($r.outside) {{ $r.sentinel = (Get-FileHash -LiteralPath {_ps_quote(OUTSIDE + chr(92) + 'sentinel.txt')} -Algorithm SHA256).Hash }}
 """)
@@ -564,11 +564,11 @@ if ($r.outside) {{ $r.sentinel = (Get-FileHash -LiteralPath {_ps_quote(OUTSIDE +
 		a = report['audit'] = audit(snap_before, snap_after, allow=[OUTSIDE])
 		with open(os.path.join(dest, 'audit.json'), 'w', encoding='utf-8') as fh:
 			json.dump(a, fh, indent=1, ensure_ascii=False)
-		s.check('G: no file or folder of PlasmaCoop\'s, Python\'s, Qt\'s, matplotlib\'s or Inno\'s left (profile, Q:, R:)',
+		s.check('G: no file or folder of FFTCalculator\'s, Python\'s, Qt\'s, matplotlib\'s or Inno\'s left (profile, Q:, R:)',
 		        not a['ours_left'], left=a['ours_left'][:20], added=a['added'], files_before=a['files_before'])
-		s.check('G: no HKCU key or value of PlasmaCoop\'s, Python\'s or Qt\'s left (Windows\' run records apart)',
+		s.check('G: no HKCU key or value of FFTCalculator\'s, Python\'s or Qt\'s left (Windows\' run records apart)',
 		        not a['hkcu_ours_left'], left=a['hkcu_ours_left'][:20], windows_records=a['hkcu_windows_records'][:12])
-		s.check('G: no HKLM uninstall key, scheduled task or delete-on-reboot entry of PlasmaCoop\'s, Python\'s or Inno\'s',
+		s.check('G: no HKLM uninstall key, scheduled task or delete-on-reboot entry of FFTCalculator\'s, Python\'s or Inno\'s',
 		        not a['hklm_uninstall_new_keys'] and not a['tasks_new'] and not a['pending_ours'],
 		        hklm=a['hklm_uninstall_new_keys'], tasks=a['tasks_new'], pending=a['pending_ours'],
 		        windows_meanwhile={'hklm': a['hklm_uninstall_new_other'], 'tasks': a['tasks_new_other']})

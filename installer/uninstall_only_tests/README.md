@@ -1,6 +1,6 @@
 # Uninstaller-only tests
 
-**This suite tests the uninstaller (`unins000.exe`) that PlasmaCoop's Setup installs, and nothing else.** When the job
+**This suite tests the uninstaller (`unins000.exe`) that FFTCalculator's Setup installs, and nothing else.** When the job
 is "test the uninstaller", this is the suite to run, and the only one. (Graham, 2026-12-21: "Remember how I told you to
 only test the installer and make it's own test suite? Now do that for the uninstaller.") The installer's own suite is
 `installer/setup_only_tests/`.
@@ -32,7 +32,7 @@ pictures of the boxes in a folder beside it. Exit codes: 0 all passed, 1 a check
   shortcuts. **A kept database** must be the same byte for byte. Told to delete it, the uninstaller must say why it did
   not; otherwise it says nothing of it (Graham, 2026-12-21: "It should only mention the DB's presence if it was supposed
   to delete the DB and didn't for some reason").
-- **PlasmaCoop's own programs are kept out by the lock** (`instance_lock.py`), so that is what `lock` and `refuse`
+- **FFTCalculator's own programs are kept out by the lock** (`instance_lock.py`), so that is what `lock` and `refuse`
   test. A stand-in program that never takes the lock proves nothing about it.
 - **The lock comes first** (Graham, 2026-12-21: "Mutex should always come first, uninstaller shouldn't make anything
   unless it's absolutely sure the mutex is unlocked"). A refused program ends at once and leaves its message to Windows.

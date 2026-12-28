@@ -1,7 +1,7 @@
 #!/bin/bash
 # vmlab-installer-test from WSL: vm/vmlab-installer-test <inventory|clean|run> <profile> [...]
 #   (vm/installer_test.py says more)
-# The installer against APP_OUTLINE.md, in a vmlab Windows VM, under the Windows venv's Python (another: VENV=/mnt/x/.venv).
+# The installer in a vmlab Windows VM, under the Windows venv's Python (another: VENV=/mnt/x/.venv).
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VENV="${VENV:-$HERE/../../.venv}"
 PY="$VENV/Scripts/python.exe"

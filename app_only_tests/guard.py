@@ -3,7 +3,7 @@ the output explorer, a window driven in a subprocess): _site/sitecustomize.py in
 conftest installs it again in the runner's process (idempotent).
 
   1. Nothing is written inside the fenced folders (APPTEST_FENCE, os.pathsep between them; conftest fences the
-     PlasmaCoop install under test) but in the ones it allows (APPTEST_FENCE_ALLOW: the install's tmp\ and cache\,
+     FFTCalculator install under test) but in the ones it allows (APPTEST_FENCE_ALLOW: the install's tmp\ and cache\,
      which the shipped launcher gives the app for its temporary files and library caches): an audit hook refuses every open for writing, mkdir, rename, replace, remove,
      rmdir, rmtree, chmod and SQLite connection there. Reading the app's files is fine. The install's own settings
      file (APPTEST_REAL_CONFIGS) is refused even for reading: a test that reaches it is not isolated.
@@ -13,10 +13,10 @@ conftest installs it again in the runner's process (idempotent).
 Every child of this same interpreter is started through childboot.py, which installs this guard before the child's
 own code runs (the installed Python's ._pth turns off site and PYTHONPATH, so nothing else reaches a child).
 
-A refusal raises PermissionError where it happens and is also written to PLASMACOOP_TEST_GUARD_LOG, so a refusal
+A refusal raises PermissionError where it happens and is also written to FFTCALCULATOR_TEST_GUARD_LOG, so a refusal
 the app catches and swallows still fails the session (conftest reads the log at the end).
 
-When PLASMACOOP_TEST_CDAWEB is set (http://127.0.0.1:<port>), the two CDAWeb listing URLs (cdaweb.ORIG_DATA and
+When FFTCALCULATOR_TEST_CDAWEB is set (http://127.0.0.1:<port>), the two CDAWeb listing URLs (cdaweb.ORIG_DATA and
 post_verify_fetch.LIST_URL) are pointed at it as their modules load, so a subprocess the app starts (the verifier)
 downloads from the fake too. Only test code here; the app's files are never changed.
 """
@@ -42,7 +42,7 @@ _REAL_CONFIGS = []
 
 
 def _record(what):
-	log = os.environ.get('PLASMACOOP_TEST_GUARD_LOG')
+	log = os.environ.get('FFTCALCULATOR_TEST_GUARD_LOG')
 	if log:
 		try:
 			with open(log, 'a', encoding='utf-8') as fh:
@@ -60,7 +60,7 @@ def _bytecode(p):
 	(<that>.<number>), or the __pycache__ folder itself. The installed Python ignores PYTHONDONTWRITEBYTECODE (its
 	._pth makes it isolated) and tries to write one for every module Setup shipped without one. That is not the app
 	writing into its install: it is still refused (Python takes a failed write silently, so the install stays as it
-	was), but logged apart (PLASMACOOP_TEST_PYC_LOG) and reported as a note, not a failure."""
+	was), but logged apart (FFTCALCULATOR_TEST_PYC_LOG) and reported as a note, not a failure."""
 	parts = p.split(os.sep)
 	return parts[-1] == '__pycache__' or (len(parts) > 1 and parts[-2] == '__pycache__' and '.pyc' in parts[-1])
 
@@ -70,7 +70,7 @@ def _inside(p):
 
 
 def _refuse_pyc(p):
-	log = os.environ.get('PLASMACOOP_TEST_PYC_LOG')
+	log = os.environ.get('FFTCALCULATOR_TEST_PYC_LOG')
 	if log:
 		try:
 			with open(log, 'a', encoding='utf-8') as fh:
@@ -247,7 +247,7 @@ def probe_write(folder):
 
 
 def listing_url(base=None):
-	base = (base or os.environ.get('PLASMACOOP_TEST_CDAWEB', '')).rstrip('/')
+	base = (base or os.environ.get('FFTCALCULATOR_TEST_CDAWEB', '')).rstrip('/')
 	return base + '/WS/cdasr/1/dataviews/sp_phys/datasets/{ds}/orig_data/{t0},{t1}'
 
 
@@ -263,7 +263,7 @@ def install():
 		sys.addaudithook(_hook)
 		_guard_sockets()
 		_guard_launches()
-	if os.environ.get('PLASMACOOP_TEST_CDAWEB'):
+	if os.environ.get('FFTCALCULATOR_TEST_CDAWEB'):
 		if not any(isinstance(f, _Redirect) for f in sys.meta_path):
 			sys.meta_path.insert(0, _Redirect())
 		for name, attr in _Redirect.TARGETS.items():

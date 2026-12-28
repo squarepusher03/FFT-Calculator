@@ -1,4 +1,4 @@
-# PlasmaCoop's test VMs (vm/vmlab.py). Each table is one VM. Edit freely: `vmlab build <name>` makes the VM from it.
+# FFTCalculator's test VMs (vm/vmlab.py). Each table is one VM. Edit freely: `vmlab build <name>` makes the VM from it.
 #
 # Every machine is laid out unlike the development PC on purpose: other drive letters (no E:, no F:), DVD drives
 # moved off D:, user names with spaces and non-ASCII characters, a FAT or exFAT drive, other locales and time
@@ -86,7 +86,7 @@ fs = "FAT32"
 label = "FAT32DRIVE"
 
 [win7]
-# PlasmaCoop's Setup says MinVersion=10.0 and Python 3.12 does not run on Windows 7: this VM shows what a Windows 7
+# FFTCalculator's Setup says MinVersion=10.0 and Python 3.12 does not run on Windows 7: this VM shows what a Windows 7
 # user sees. No harness Python goes in; use `vmlab run win7 -- ...` to start Setup and `vmlab pull` for its log.
 # Guest Additions (needed for run/push/pull) need SHA-2 code signing: use an updated ISO, or put KB4490628 and
 # KB4474419 (.msu, from the Microsoft Update Catalog) in <lab>/isos/win7-updates/ and they are installed first.

@@ -1,6 +1,6 @@
 @echo off
 rem vmlab-installer-test for cmd and PowerShell: vm\vmlab-installer-test <inventory|clean|run|suite|clone|unclone> <profile> [...]
-rem The installer against APP_OUTLINE.md, in a vmlab Windows VM (vm\installer_test.py says more). Another venv: set VENV=D:\x\.venv first.
+rem The installer in a vmlab Windows VM (vm\installer_test.py says more). Another venv: set VENV=D:\x\.venv first.
 setlocal
 if "%VENV%"=="" set "VENV=%~dp0..\..\.venv"
 if not exist "%VENV%\Scripts\python.exe" (

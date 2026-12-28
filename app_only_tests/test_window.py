@@ -269,6 +269,39 @@ def test_settings_are_saved_on_close_and_come_back(qapp, settings, monkeypatch, 
 	again.close()
 
 
+def test_log_box_is_off_by_default_applies_at_once_and_is_saved(qapp, settings, monkeypatch, tmp_path):
+	import app_log
+	import event_window as ew
+	dialogs = W.Dialogs(monkeypatch)
+	w = ew.EventWindow()
+	try:
+		assert not w.log_enabled.isChecked() and not app_log._enabled
+		assert os.path.normcase(w.log_folder.text()) == os.path.normcase(app_log.default_folder())
+		assert w.log_enabled in w._inputs and w.log_choose in w._inputs, 'held still while a step runs'
+		chosen = os.path.join(str(tmp_path), 'my logs')
+		dialogs.folder = chosen
+		w.log_choose.click()
+		assert w.log_folder.text() == os.path.normpath(chosen)
+		w.log_enabled.setChecked(True)                      # at once, no restart
+		written = app_log.log('from the window')               # today's file, in the folder chosen
+		assert written == os.path.join(os.path.normpath(chosen), app_log.file_name())
+		w.close()
+		with open(conftest.CONFIG, encoding='utf-8') as fh:
+			assert json.load(fh)['log'] == {'enabled': True, 'folder': os.path.normpath(chosen)}
+		again = ew.EventWindow()
+		assert again.log_enabled.isChecked() and again.log_folder.text() == os.path.normpath(chosen)
+		dialogs.folder = app_log.default_folder()            # the default folder chosen again is saved as ''
+		again.log_choose.click()
+		again.log_enabled.setChecked(False)
+		assert app_log.log('off') is None
+		again.close()
+		with open(conftest.CONFIG, encoding='utf-8') as fh:
+			assert json.load(fh)['log'] == {'enabled': False, 'folder': ''}
+	finally:
+		app_log.configure(False, None)
+	assert not os.path.exists(app_log.default_folder())
+
+
 def test_saved_settings_that_no_longer_fit_are_ignored(qapp, settings, monkeypatch, out_dir):
 	import event_window as ew
 	settings.update('event_ui', {'lpf_hz': 99999, 'layout': 'diagonal', 'start_date': 'not a date',

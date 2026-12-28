@@ -1,4 +1,4 @@
-"""Starts an installed PlasmaCoop exactly as its Start-menu entry does (the installed launcher, PlasmaCoop.pyw, under
+"""Starts an installed FFTCalculator exactly as its Start-menu entry does (the installed launcher, FFTCalculator.pyw, under
 the installed pythonw.exe), but records what the running app is made of before closing it:
 
   <install>\\program\\python\\pythonw.exe launch_probe.pyw <install> <result.json> [seconds]
@@ -152,5 +152,5 @@ if __name__ == '__main__':
 		return original()
 
 	QtWidgets.QApplication.exec_ = exec_
-	sys.argv = [os.path.join(install, 'program', 'PlasmaCoop.pyw')]
+	sys.argv = [os.path.join(install, 'program', 'FFTCalculator.pyw')]
 	runpy.run_path(sys.argv[0], run_name='__main__')

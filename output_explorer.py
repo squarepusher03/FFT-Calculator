@@ -415,5 +415,5 @@ def main(argv):
 
 if __name__ == '__main__':
 	import instance_lock
-	instance_lock.take_or_exit('PlasmaCoop output explorer')   # shares the window's lock when the window started it
+	instance_lock.take_or_exit('FFTCalculator output explorer')   # shares the window's lock when the window started it
 	sys.exit(main(sys.argv))

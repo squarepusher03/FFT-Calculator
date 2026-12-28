@@ -26,7 +26,7 @@ T0 = int(pd.Timestamp('2016-02-01 00:00:00').value)
 
 @pytest.fixture
 def archive_on(monkeypatch):
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'keep')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'keep')
 	pa._checked_versions.clear()
 	pa._checked.clear()
 	yield
@@ -311,11 +311,11 @@ def test_verify_archive_stops_when_cancelled(tmp_path, archive_on):
 
 def test_verify_on_launch_is_on_unless_the_settings_turn_it_off(tmp_path, monkeypatch):
 	import app_config
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'keep')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'keep')
 	assert pa.verify_on_launch()
 	app_config.update('archive', {'verify_on_launch': False})
 	assert not pa.verify_on_launch()
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	app_config.update('archive', {'verify_on_launch': True})
 	assert not pa.verify_on_launch()                       # never while the archive is off
 
@@ -378,11 +378,11 @@ def test_a_background_scan_can_be_cancelled_while_it_waits(tmp_path, archive_on)
 def test_verify_each_request_is_off_unless_the_settings_turn_it_on(tmp_path, monkeypatch):
 	"""Graham, 2026-11-03: "Turn per request verify off" -- the option stays, off by default."""
 	import app_config
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'keep')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'keep')
 	assert not pa.verify_each_request()
 	app_config.update('archive', {'verify_each_request': True})
 	assert pa.verify_each_request()
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	app_config.update('archive', {'verify_each_request': True})
 	assert not pa.verify_each_request()
 	assert pa.verify_request([_b_path(tmp_path)], log=lambda *_: None)['rows'] == 0
@@ -497,7 +497,7 @@ def test_a_table_from_before_the_digests_is_refused(tmp_path, archive_on):
 
 
 def test_nothing_opens_a_database_while_the_archive_is_off(tmp_path, monkeypatch):
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	path = _b_path(tmp_path)
 	inst, mode, _fs = ffttest.field_burst('B')
 	assert pa.current(path) is None and pa.load(path) is None

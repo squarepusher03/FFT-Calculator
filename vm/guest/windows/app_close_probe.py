@@ -2,7 +2,7 @@
 
   <install>\\program\\python\\pythonw.exe -I app_close_probe.py <install> <out dir>
 
-Starts the app as its Start-menu launcher does (runpy of program\\PlasmaCoop.pyw as __main__), with faulthandler
+Starts the app as its Start-menu launcher does (runpy of program\\FFTCalculator.pyw as __main__), with faulthandler
 writing every thread's stack to <out>\\threads.txt every 15 s, and a log of when exec_ returned and what threads
 are alive from then on (<out>\\exit.txt)."""
 import faulthandler
@@ -35,11 +35,11 @@ import atexit                                     # noqa: E402
 atexit.register(lambda: note('atexit ran (this one registered first, so it runs last)'))
 threading.Thread(target=watch, name='probe-watch', daemon=True).start()
 program = os.path.join(install, 'program')
-sys.argv = [os.path.join(program, 'PlasmaCoop.pyw')]
+sys.argv = [os.path.join(program, 'FFTCalculator.pyw')]
 note('starting the app')
 import runpy                                      # noqa: E402
 try:
-	runpy.run_path(os.path.join(program, 'PlasmaCoop.pyw'), run_name='__main__')
+	runpy.run_path(os.path.join(program, 'FFTCalculator.pyw'), run_name='__main__')
 except SystemExit as e:
 	note(f'the app returned (SystemExit {e.code}); alive: ' +
 	     ', '.join(f'{t.name}(daemon={t.daemon})' for t in threading.enumerate()))

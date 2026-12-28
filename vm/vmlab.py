@@ -1,4 +1,4 @@
-"""vmlab: PlasmaCoop's test VMs, built and driven from the command line (VirtualBox).
+"""vmlab: FFTCalculator's test VMs, built and driven from the command line (VirtualBox).
 
   vmlab init [folder]               make the lab, where the VMs and results live (default: the folder above the
                                     settings' cdf_dir, plus \\vmlab; any folder on any drive with 100+ GB free)
@@ -1120,7 +1120,7 @@ def cmd_destroy(args):
 	return 0
 
 
-# --------------------------------------------------------------------------------------- staging PlasmaCoop's tests
+# --------------------------------------------------------------------------------------- staging FFTCalculator's tests
 
 REPO_FILES = ('app_config.py', 'data_paths.py', 'instance_lock.py', 'README.md', 'make.cmd', 'Makefile')
 SOURCE_SKIP = {'.git', '.idea', '.claude', 'CLAUDE.md', 'REFACTOR_STAGES.md', '.venv', '.pytest_cache', '__pycache__', '_wsl_scratch', 'MEMORY', 'Plans', 'out',
@@ -1138,7 +1138,7 @@ def _guest_python(lab):
 	"""<cache>/python-<v>/python: the NuGet 'python' package the installer build downloaded and checked against
 	NuGet's SHA-512 (its tools/ folder), unpacked once. Pushed whole, it lands as C:\\vmlab\\python."""
 	with open(os.path.join(REPO, 'installer', 'build_installer.py'), encoding='utf-8') as fh:
-		version = re.search(r"^PY_VERSION = '([\d.]+)'", fh.read(), re.M).group(1)
+		version = re.search(r"^PYTHON_VERSION = '([\d.]+)'", fh.read(), re.M).group(1)
 	target = os.path.join(lab.cache, f'python-{version}', 'python')
 	if not os.path.exists(os.path.join(target, 'python.exe')):
 		nupkg = os.path.join(_installer_make().DOWNLOADS, 'python', f'python.{version}.nupkg')
@@ -1158,7 +1158,7 @@ def _guest_python(lab):
 
 
 def _guest_paths(lab, p, g):
-	"""(the test user's profile folder, the PlasmaCoop data folder on the profile's first extra disk)."""
+	"""(the test user's profile folder, the FFTCalculator data folder on the profile's first extra disk)."""
 	user = _ps_quote(p['user']['name'])
 	rc, out = g.script(f'$sid = (New-Object System.Security.Principal.NTAccount({user})).Translate('
 	                   '[System.Security.Principal.SecurityIdentifier]).Value\r\n'
@@ -1171,36 +1171,36 @@ def _guest_paths(lab, p, g):
 	if not home or ':' not in home:
 		raise Fail(f'could not read the test user\'s profile folder: {out.strip()}')
 	letter = p['disks'][0]['letter'] if p.get('disks') else 'C'
-	return home, f'{letter}:\\PlasmaCoop'
+	return home, f'{letter}:\\FFTCalculator'
 
 
 def stage(lab, p, with_stage=False):
 	g = guest(lab, p)
 	if p['os'] != 'windows':
 		home = p['user'].get('home', f'/home/{p["user"]["name"]}')
-		src = os.path.join(lab.cache, f'source-{p["name"]}', 'PlasmaCoop')
+		src = os.path.join(lab.cache, f'source-{p["name"]}', 'FFTCalculator')
 		shutil.rmtree(os.path.dirname(src), ignore_errors=True)
 		shutil.copytree(REPO, src, ignore=lambda d, names: [n for n in names if n in SOURCE_SKIP or n.endswith(('.pyc', '.swp'))
-		                                                     or n.startswith('HANDOFF_') or n == 'plasmacoop_config.json'])
+		                                                     or n.startswith('HANDOFF_') or n == 'fftcalculator_config.json'])
 		g.push(src, home)
-		say(f'The app\'s source is in {home}/PlasmaCoop (no Linux installer exists yet).')
-		return {'repo': f'{home}/PlasmaCoop'}
+		say(f'The app\'s source is in {home}/FFTCalculator (no Linux installer exists yet).')
+		return {'repo': f'{home}/FFTCalculator'}
 	make = _installer_make()
 	setup = make.newest_setup()
 	if not setup:
 		raise Fail('No Setup built yet: run  make installer')
 	home, data = _guest_paths(lab, p, g)
-	repo = home + '\\PlasmaCoop'
+	repo = home + '\\FFTCalculator'
 	work = os.path.join(lab.cache, f'stage-{p["name"]}')
 	shutil.rmtree(work, ignore_errors=True)
-	r = os.path.join(work, 'PlasmaCoop')
+	r = os.path.join(work, 'FFTCalculator')
 	shutil.copytree(os.path.join(REPO, 'installer'), os.path.join(r, 'installer'), ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 	for f in REPO_FILES:
 		if os.path.exists(os.path.join(REPO, f)):
 			shutil.copy2(os.path.join(REPO, f), r)
-	with open(os.path.join(r, 'plasmacoop_config.json'), 'w', encoding='utf-8') as fh:
+	with open(os.path.join(r, 'fftcalculator_config.json'), 'w', encoding='utf-8') as fh:
 		json.dump({'version': 1, 'cdf_dir': data.replace('\\', '/') + '/pydata'}, fh, indent=1)
-	out = os.path.join(work, 'PlasmaCoop-data', 'installer_build')
+	out = os.path.join(work, 'FFTCalculator-data', 'installer_build')
 	os.makedirs(os.path.join(out, 'output'))
 	shutil.copy2(setup, os.path.join(out, 'output'))
 	report = os.path.join(make.BUILD_ROOT, 'build_report.json')
@@ -1230,7 +1230,7 @@ def cmd_stage(args):
 def cmd_check(args):
 	lab, p = find_lab(args.lab), profile(args.profile)
 	if p['os'] != 'windows':
-		raise Fail('PlasmaCoop has no Linux installer yet: vmlab stage puts the source in the VM; vmlab run runs it.')
+		raise Fail('FFTCalculator has no Linux installer yet: vmlab stage puts the source in the VM; vmlab run runs it.')
 	g = bring_up(lab, p) if args.no_reset else reset(lab, p)
 	where = stage(lab, p, with_stage=args.with_stage)
 	stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')

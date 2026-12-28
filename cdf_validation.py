@@ -142,10 +142,10 @@ def _file_version(cdf_path):
 	call _present_version instead."""
 	name = os.path.basename(cdf_path)
 	try:
-		st = os.stat(cdf_path)
+		file_stat = os.stat(cdf_path)
 	except OSError:
 		return name, 0, 0
-	return name, st.st_mtime_ns, st.st_size
+	return name, file_stat.st_mtime_ns, file_stat.st_size
 
 
 def _present_version(cdf_path):
@@ -156,10 +156,10 @@ def _present_version(cdf_path):
 	database happens to say about its name.
 	"""
 	try:
-		st = os.stat(cdf_path)
+		file_stat = os.stat(cdf_path)
 	except OSError:
 		return None
-	return st.st_mtime_ns, st.st_size
+	return file_stat.st_mtime_ns, file_stat.st_size
 
 
 def _connect(path, create):
@@ -360,7 +360,7 @@ def corrupted_names(field=None, pickle_root=None, registry=None, limit=GIVE_UP_A
 		return []
 	finally:
 		conn.close()
-	return [r[0] for r in rows]
+	return [row[0] for row in rows]
 
 
 # ---------------------------------------------------------------------------

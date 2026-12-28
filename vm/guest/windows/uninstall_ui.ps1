@@ -10,7 +10,7 @@ The plan is a list of steps, run in order; the result records every one, every d
 button pressed, a PNG of it) and the state probes:
 
   {"op": "start_app", "app": <THEMIS-FFT-CALCULATOR folder>}
-      starts the app as its shortcut does (pythonw -I PlasmaCoop.pyw from program\app) and waits for its window
+      starts the app as its shortcut does (pythonw -I FFTCalculator.pyw from program\app) and waits for its window
   {"op": "probe", "tag": <name>, "app": <folder>}
       the uninstall entry, program\, unins000.exe, the shortcuts, the app's processes
   {"op": "run", "tag": <name>, "file": <exe, or null to attach to a running uninstaller>, "args": [...], "rules": [...], "hold": <file or null>,
@@ -179,13 +179,13 @@ function StartHolder([string]$file, [string]$tag) {
 
 function Probe([string]$tag, [string]$app) {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{22763021-5EF8-4BED-B50A-31408F38F271}_is1'
-    $sm = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PlasmaCoop.lnk'
-    $dt = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PlasmaCoop.lnk'
+    $sm = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\FFTCalculator.lnk'
+    $dt = Join-Path ([Environment]::GetFolderPath('Desktop')) 'FFTCalculator.lnk'
     return [ordered]@{ op = 'probe'; tag = $tag; t = (Now); entry = (Test-Path -LiteralPath $key);
         program = (Test-Path -LiteralPath (Join-Path $app 'program')); unins = (Test-Path -LiteralPath (Join-Path $app 'unins000.exe'));
-        settings = (Test-Path -LiteralPath (Join-Path $app 'plasmacoop_config.json'));
+        settings = (Test-Path -LiteralPath (Join-Path $app 'fftcalculator_config.json'));
         start_menu_lnk = (Test-Path -LiteralPath $sm); desktop_lnk = (Test-Path -LiteralPath $dt);
-        hkcu_plasmacoop = (Test-Path 'HKCU:\Software\PlasmaCoop');
+        hkcu_fftcalculator = (Test-Path 'HKCU:\Software\FFTCalculator');
         app_processes = @(AppProcs $app | ForEach-Object { "$($_.ProcessId) $($_.ExecutablePath)" }) }
 }
 
@@ -275,7 +275,7 @@ try {
                 $prog = Join-Path $s.app 'program'
                 # With "probe": through app_close_probe.py, which runs the launcher the same way and logs its threads
                 $a = if ($s.probe) { @('-I', ('"' + $s.probe + '"'), ('"' + $s.app + '"'), ('"' + $s.probe_out + '"')) }
-                     else { @('-I', ('"' + (Join-Path $prog 'PlasmaCoop.pyw') + '"')) }
+                     else { @('-I', ('"' + (Join-Path $prog 'FFTCalculator.pyw') + '"')) }
                 $p = Start-Process -FilePath (Join-Path $prog 'python\pythonw.exe') -ArgumentList $a -WorkingDirectory (Join-Path $prog 'app') -PassThru
                 $deadline = (Get-Date).AddSeconds(240); $win = $null
                 while ((Get-Date) -lt $deadline -and -not $win) {

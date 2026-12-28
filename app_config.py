@@ -1,6 +1,6 @@
 """The app's settings file: the CDF folder, the download source and the settings the app saves when it closes.
 
-One JSON file, plasmacoop_config.json beside this module; the PLASMACOOP_CONFIG environment variable points
+One JSON file, fftcalculator_config.json beside this module; the FFTCALCULATOR_CONFIG environment variable points
 somewhere else (the tests do, so they never read or write the real one). Anything the file leaves out takes the
 default below, so an older file keeps working as settings are added. Reading never raises: a missing or
 unreadable file gives the defaults (an unreadable one with a printed warning). Saving writes a temporary file and
@@ -8,10 +8,10 @@ moves it into place, so a crash mid-save never leaves half a file. Each process 
 memory; save() keeps that copy current, so a hand edit made while the app runs takes effect at the next start.
 
   data_root  the folder the app keeps its working files in (FFT scratch, manifests, sidecars, the validation
-             registry), written the Windows way ('D:/Lab/PlasmaCoop'); data_paths builds its folders from it.
+             registry), written the Windows way ('D:/Lab/FFTCalculator'); data_paths builds its folders from it.
              The installer writes it.
-  cdf_dir    the folder CDFs are downloaded to and read from, written the Windows way ('D:/Lab/PlasmaCoop/pydata').
-             WSL reads the same folder as /mnt/d/Lab/PlasmaCoop/pydata: native_path() makes the swap.
+  cdf_dir    the folder CDFs are downloaded to and read from, written the Windows way ('D:/Lab/FFTCalculator/pydata').
+             WSL reads the same folder as /mnt/d/Lab/FFTCalculator/pydata: native_path() makes the swap.
              No drive is assumed: left out, they follow each other (data_root is the folder above cdf_dir, cdf_dir
              is data_root/pydata), and with neither, data_root is data/ beside the settings file (an installed
              app's main folder).
@@ -21,6 +21,8 @@ memory; save() keeps that copy current, so a hand edit made while the app runs t
              (the endless background scan). preproc_archive reads them; the window's Settings tab edits them.
   post_verify  post-process verification (post_verify.py): enabled, and max_staged_gb, how far ahead its own
              downloads may run.
+  log        the log (app_log.py, one file a day): enabled (default off) and folder ('' = logs beside this file, the
+             install's own logs folder); the window's Settings tab edits them.
   event_ui   the event window's settings as they were when it last closed (event_window saves them).
 
 Only stdlib here: data_paths imports this, and every FFT worker process imports data_paths.
@@ -44,6 +46,8 @@ DEFAULTS = {
 	# Post-process verification (post_verify.py): every request's CSVs checked, every row, by an independent process
 	# with its own downloads; max_staged_gb: how far ahead its downloads may run.
 	'post_verify': {'enabled': True, 'max_staged_gb': 20},
+	# The log file (app_log): off unless turned on; folder '' is logs beside this settings file.
+	'log': {'enabled': False, 'folder': ''},
 	'event_ui': {},
 }
 
@@ -55,8 +59,8 @@ _WSL = re.compile(r'^/mnt/([a-z])(?:/(.*))?$')         # '/mnt/e/x'
 
 def path():
 	"""Where the settings file is."""
-	return os.environ.get('PLASMACOOP_CONFIG') or os.path.join(os.path.dirname(os.path.abspath(__file__)),
-	                                                           'plasmacoop_config.json')
+	return os.environ.get('FFTCALCULATOR_CONFIG') or os.path.join(os.path.dirname(os.path.abspath(__file__)),
+	                                                           'fftcalculator_config.json')
 
 
 def _merge(base, over):

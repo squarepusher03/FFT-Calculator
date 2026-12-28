@@ -1,4 +1,4 @@
-# PlasmaCoop
+# FFTCalculator
 
 My Python work from my Plasma Research Data Analyst co-op. I study whistler-mode chorus waves with data from NASA's Magnetospheric Multiscale (MMS) mission, using FFT processing on the ground. The four spacecraft carry the high-precision instruments this needs, so there's a lot of repeated big-data processing, and much of the work is making it fast and provably correct.
 
@@ -20,12 +20,10 @@ CDAWeb download → validated CDFs → preprocessed SQLite archive → windowed 
 
 ```bash
 python event_window.py   # the event window: find events, export CSVs and images
-python main.py           # short-interval spectrogram plots
-python download.py       # download MMS data
 python -m pytest tests   # test suite
 ```
 
-Data paths come from `plasmacoop_config.json` (`cdf_dir`). Dependencies: `numpy`, `scipy`, `pandas`, `matplotlib`, `spacepy`, `pyspedas`, `pytplot`, plus `PyQt5` for the event window and output explorer.
+Data paths come from `fftcalculator_config.json` (`cdf_dir`). Dependencies: `numpy`, `scipy`, `pandas`, `matplotlib`, `spacepy`, `pyspedas`, `pytplot`, plus `PyQt5` for the event window and output explorer.
 
 ## Built with
 

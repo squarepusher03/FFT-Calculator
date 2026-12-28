@@ -1,10 +1,10 @@
-"""The app suite's harness: one isolated PlasmaCoop session per run, beside the install under test.
+"""The app suite's harness: one isolated FFTCalculator session per run, beside the install under test.
 
 The suite runs in the test VM on the installed app (apptest.py --app <install>\\program\\app). Before any app
 module is imported (they read the settings file at import), this:
   * makes the session folder (APPTEST_ROOT, or a new temp folder): data/ is the app's data_root, data/pydata its
     CDF folder, out/ where requests are saved, temp/ the temp folder of every process the suite starts
-  * writes the session's own settings file and points PLASMACOOP_CONFIG at it, so the install's own settings file
+  * writes the session's own settings file and points FFTCALCULATOR_CONFIG at it, so the install's own settings file
     is never read or written
   * fences the install (APPTEST_INSTALL: no write there, its settings file not even read), shuts out the network
     but loopback, and starts the fake CDAWeb on 127.0.0.1; every process the app starts inherits all of it through
@@ -32,7 +32,7 @@ def _under(path, folder):
 
 # ---------------------------------------------------------------------------- before any app import
 
-ROOT = os.environ.get('APPTEST_ROOT') or tempfile.mkdtemp(prefix='plasmacoop-app-tests-')
+ROOT = os.environ.get('APPTEST_ROOT') or tempfile.mkdtemp(prefix='fftcalculator-app-tests-')
 if _under(ROOT, INSTALL):
 	raise SystemExit(f'the session folder {ROOT} is inside the install under test {INSTALL}')
 os.makedirs(ROOT, exist_ok=True)
@@ -41,13 +41,13 @@ CDF_DIR = os.path.join(DATA_ROOT, 'pydata')
 OUT = os.path.join(ROOT, 'out')
 TEMP = os.path.join(ROOT, 'temp')
 BASETEMP = os.path.join(ROOT, 't')
-CONFIG = os.path.join(ROOT, 'plasmacoop_config.json')
+CONFIG = os.path.join(ROOT, 'fftcalculator_config.json')
 GUARD_LOG = os.path.join(ROOT, 'guard.log')
 PYC_LOG = os.path.join(ROOT, 'pyc_written.log')
 for d in (DATA_ROOT, CDF_DIR, OUT, TEMP, BASETEMP):
 	os.makedirs(d, exist_ok=True)
-REAL_CONFIGS = [os.path.join(INSTALL, 'plasmacoop_config.json'), os.path.join(PROJECT, 'plasmacoop_config.json'),
-                os.path.join(os.path.dirname(PROJECT), 'plasmacoop_config.json')]
+REAL_CONFIGS = [os.path.join(INSTALL, 'fftcalculator_config.json'), os.path.join(PROJECT, 'fftcalculator_config.json'),
+                os.path.join(os.path.dirname(PROJECT), 'fftcalculator_config.json')]
 
 BASE_SETTINGS = {
 	'version': 1, 'data_root': DATA_ROOT, 'cdf_dir': CDF_DIR,
@@ -59,16 +59,16 @@ BASE_SETTINGS = {
 with open(CONFIG, 'w', encoding='utf-8') as fh:
 	json.dump(BASE_SETTINGS, fh, indent=1)
 
-# The environment the shipped app runs in: the installed launcher's own prepare_environment (PlasmaCoop.pyw, beside
+# The environment the shipped app runs in: the installed launcher's own prepare_environment (FFTCalculator.pyw, beside
 # program\\app), which clears PYTHON*/Qt variables left by other programs, tells Qt where its plugins are (in Unicode:
 # Qt's own lookup fails under a CJK folder), and puts temporary files in the install's tmp\\ and library caches in
 # its cache\\. Then the session's own settings file instead of the install's.
-LAUNCHER = os.path.join(os.path.dirname(PROJECT), 'PlasmaCoop.pyw')
+LAUNCHER = os.path.join(os.path.dirname(PROJECT), 'FFTCalculator.pyw')
 APP_WRITABLE = []
 if os.path.isfile(LAUNCHER):
 	import importlib.util
 	sys.dont_write_bytecode = True
-	_spec = importlib.util.spec_from_file_location('plasmacoop_launcher', LAUNCHER)
+	_spec = importlib.util.spec_from_file_location('fftcalculator_launcher', LAUNCHER)
 	_launcher = importlib.util.module_from_spec(_spec)
 	_spec.loader.exec_module(_launcher)                    # its body runs only under __main__: this defines, no more
 	_launcher.prepare_environment(os.path.dirname(LAUNCHER))
@@ -78,9 +78,9 @@ else:                                                     # no launcher (the sou
 	for var in ('TEMP', 'TMP', 'TMPDIR'):
 		os.environ[var] = TEMP
 tempfile.tempdir = None
-os.environ['PLASMACOOP_CONFIG'] = CONFIG
-os.environ['PLASMACOOP_TEST_GUARD_LOG'] = GUARD_LOG
-os.environ['PLASMACOOP_TEST_PYC_LOG'] = PYC_LOG
+os.environ['FFTCALCULATOR_CONFIG'] = CONFIG
+os.environ['FFTCALCULATOR_TEST_GUARD_LOG'] = GUARD_LOG
+os.environ['FFTCALCULATOR_TEST_PYC_LOG'] = PYC_LOG
 CHILD_LOGS = os.path.join(ROOT, 'children')
 os.environ['APPTEST_CHILD_LOGS'] = CHILD_LOGS
 os.environ['APPTEST_APP'] = PROJECT
@@ -102,7 +102,7 @@ import guard  # noqa: E402
 import fakecdaweb  # noqa: E402
 
 FAKE = fakecdaweb.FakeCdaweb(os.path.join(ROOT, 'cdaweb'))
-os.environ['PLASMACOOP_TEST_CDAWEB'] = FAKE.url
+os.environ['FFTCALCULATOR_TEST_CDAWEB'] = FAKE.url
 guard.install()
 
 import mmsdata  # noqa: E402

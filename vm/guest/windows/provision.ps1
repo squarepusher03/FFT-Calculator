@@ -1,4 +1,4 @@
-# vmlab: makes a fresh Windows install into a PlasmaCoop test machine. Written for PowerShell 2.0 (Windows 7) and up.
+# vmlab: makes a fresh Windows install into an FFTCalculator test machine. Written for PowerShell 2.0 (Windows 7) and up.
 #
 # Windows Setup runs provision.cmd from the seed CD at the first logon (autounattend.xml, FirstLogonCommands); it copies
 # this script and vmlab-config.ps1 to C:\vmlab and starts phase 1. Every later step runs as SYSTEM from the startup

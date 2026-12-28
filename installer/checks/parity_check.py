@@ -1,5 +1,5 @@
 """The installed app against the 11-23 baseline: the event window's Run (the same steps as
-bin_in_worker_check_venv.run_day) on the five seam days, run by an INSTALLED PlasmaCoop's own Python and app code,
+bin_in_worker_check_venv.run_day) on the five seam days, run by an INSTALLED FFTCalculator's own Python and app code,
 with a FRESH data_root (no sidecars, manifests or validation registry from Graham's data folder) and Graham's CDF
 folder and archive (as the repo's settings file names them). Every file must be byte-identical to
 <data folder>/bin_in_worker_check_2026-11-23/baseline.
@@ -18,10 +18,10 @@ import time
 from datetime import datetime, timedelta
 
 FIELDS, PROBES = ('B', 'E'), (1, 2, 3, 4)
-# Graham's CDF folder, read from the repo's own settings file (plasmacoop_config.json beside app_config.py; make.py
+# Graham's CDF folder, read from the repo's own settings file (fftcalculator_config.json beside app_config.py; make.py
 # reads the same one). Not imported: this process must load the INSTALLED app's app_config, not the repo's.
 with open(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                       'plasmacoop_config.json'), encoding='utf-8') as _fh:
+                       'fftcalculator_config.json'), encoding='utf-8') as _fh:
 	CDF_DIR = json.load(_fh)['cdf_dir'].replace('\\', '/').rstrip('/')
 BASELINE = CDF_DIR.rsplit('/', 1)[0] + '/bin_in_worker_check_2026-11-23/baseline'
 INSTALL = OUT = APP = None
@@ -42,14 +42,14 @@ def setup():
 	# settings file over it, with a fresh data_root.
 	import runpy
 	program = os.path.join(INSTALL, 'program')
-	runpy.run_path(os.path.join(program, 'PlasmaCoop.pyw'), run_name='launcher')['prepare_environment'](program)
+	runpy.run_path(os.path.join(program, 'FFTCalculator.pyw'), run_name='launcher')['prepare_environment'](program)
 	settings = os.path.join(OUT, 'settings.json')
 	with open(settings, 'w') as fh:
 		json.dump({'data_root': OUT.replace('\\', '/') + '/fresh_data_root', 'cdf_dir': CDF_DIR,
 		           'archive': {'enabled': True, 'delete_cdfs': True, 'verify_each_request': False,
 		                       'verify_on_launch': False}}, fh, indent=1)
-	os.environ['PLASMACOOP_CONFIG'] = settings
-	os.environ.pop('PLASMACOOP_ARCHIVE', None)
+	os.environ['FFTCALCULATOR_CONFIG'] = settings
+	os.environ.pop('FFTCALCULATOR_ARCHIVE', None)
 	os.environ.setdefault('MPLBACKEND', 'Agg')
 
 

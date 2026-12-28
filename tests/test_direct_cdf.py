@@ -92,7 +92,7 @@ def pickles_under(root):
 	('mms3_scm_brst_l2_schb_20190816093103_v2.2.0.cdf', (3, 'scm', 'schb', datetime(2019, 8, 16, 9, 31, 3))),
 ])
 def test_burst_cdf_names_parse(name, parsed):
-	assert ffttest._burst_cdf_name(os.path.join('E:/PlasmaCoop/pydata/x', name)) == parsed
+	assert ffttest._burst_cdf_name(os.path.join('E:/FFTCalculator/pydata/x', name)) == parsed
 
 
 @pytest.mark.parametrize('key, bad', [

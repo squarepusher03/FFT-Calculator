@@ -235,8 +235,8 @@ def append_fce_sheets(xlsx_path, fce_data, probe_order):
     from pandas.io.formats.excel import ExcelFormatter
     ExcelFormatter.header_style = None
 
-    probes_to_write = [p for p in probe_order
-                       if p in fce_data and fce_data[p][0].size > 0]
+    probes_to_write = [ordered_probe for ordered_probe in probe_order
+                       if ordered_probe in fce_data and fce_data[ordered_probe][0].size > 0]
     if not probes_to_write:
         return []
 

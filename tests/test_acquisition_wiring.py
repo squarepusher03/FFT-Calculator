@@ -1,5 +1,5 @@
 """
-The acquisition phase is wired into every entry point, not just main.py's.
+The acquisition phase is wired into every entry point.
 
 Graham, 2026-09-27: acquire all the CDFs for a range, validate them, retry the bad
 ones, and only then compute; nothing after it validates or deletes. 2026-09-29:
@@ -139,14 +139,3 @@ def test_the_spike_script_reads_without_downloading(monkeypatch):
 	assert seen == {'discovery': False, 'gen_fft': False}
 	assert re.search(r'collect_fce\([^)]*download=False', inspect.getsource(sbf.main), re.S)
 
-
-# ---------------------------------------------------------------- download.py
-
-def test_download_py_acquires_day_by_day():
-	"""download.py changes directory to E: when imported, so it is read, not run."""
-	with open(os.path.join(ROOT, 'download.py')) as fh:
-		src = fh.read()
-	run = src[src.index("if __name__ == '__main__':"):]
-	assert 'for day in days:\n\t\tacquire(key, probes, day, day + timedelta(days=1)' in run
-	assert 'pool.map(_download_task, tasks)' not in run          # the six unpaced threads are gone
-	assert run.index('acquire(key, probes') < run.index('check_cdfs(jobs')

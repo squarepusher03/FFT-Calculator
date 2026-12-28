@@ -29,11 +29,11 @@ Scenarios:
   letter       a drive root as the database folder: refused; registered so by an older Setup: kept, even holding this
                install's ID; a database on a letter later another drive's (with its own THEMIS-FFT-CALCULATOR folder,
                and a copy of the first drive)
-  archive      /DELETEDATABASE while a program other than PlasmaCoop has the archive open: refused, the program named
+  archive      /DELETEDATABASE while a program other than FFTCalculator has the archive open: refused, the program named
   longapp      paths past 260 characters in cache\\ and tmp\\
   plainlock    only a user's file held open (tmp\\held.txt): refused, the program named; released, all goes
   datafolder   build 2026.12.10's database folder: used exactly as chosen, whatever its name; a new or empty folder or
-               a PlasmaCoop database taken, a folder of other files (THEMIS-FFT-CALCULATOR too) or one inside program\\,
+               an FFTCalculator database taken, a folder of other files (THEMIS-FFT-CALCULATOR too) or one inside program\\,
                tmp\\, cache\\ refused; /DELETEDATABASE deletes it whole when it holds this install's ID; a registered
                folder of other files taken again on an upgrade (recorded)
   archivelock  a program using the database (the installed preproc_archive._connect) holds the one lock until it
@@ -49,7 +49,7 @@ Scenarios:
 
 Build 2026.12.10 (Graham, 2026-12-10): the database folder is used exactly as chosen (no THEMIS-FFT-CALCULATOR added,
 no name rule in the uninstaller); Setup refuses a whole drive, a folder holding the program's folder, and an existing
-folder of other files that is not a PlasmaCoop database (setup_refuses); /DELETEDATABASE deletes the whole database
+folder of other files that is not an FFTCalculator database (setup_refuses); /DELETEDATABASE deletes the whole database
 folder when it holds this install's ID (since 19e); any file held open, by any program, makes the uninstall refuse with
 nothing changed (locked, plainlock, archive, cwdheld); after every scenario nothing may be left under the in-use
 check's temporary name.
@@ -86,7 +86,7 @@ from checks import test_lock  # noqa: E402
 import _winapi  # noqa: E402
 
 QUIET = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']
-KEY = r'Software\PlasmaCoop'
+KEY = r'Software\FFTCalculator'
 
 
 # --------------------------------------------------------------------------------------------------- helpers
@@ -133,7 +133,7 @@ def install(m, ctx, out, app, data=None, *extra, env=None, cwd=None):
 	log = os.path.join(out, f'install_{len(glob.glob(os.path.join(glob.escape(out), "install_*.log"))):02d}.log')
 	args = [f'/DIR={app}'] + ([f'/DATAROOT={data}'] if data else []) + list(extra)
 	rc = M.run_setup(ctx['new'], *args, log=log, env=env, cwd=cwd)
-	ok = rc == 0 and os.path.isfile(L.prog(app, 'PlasmaCoop.pyw')) and make.installed() is not None
+	ok = rc == 0 and os.path.isfile(L.prog(app, 'FFTCalculator.pyw')) and make.installed() is not None
 	m.step(f'install into {os.path.relpath(app, m.out)} rc 0', ok, rc=rc, said=M.refusal_reason(log)[:200])
 	return ok
 
@@ -251,7 +251,7 @@ def wait_gone(path, seconds=30):
 
 def renamed_left(root):
 	"""Items the in-use check (build 19e: rename each item, put it straight back) left under its temporary name."""
-	return [k for k in walk(root) if '.plasmacoop-check-' in k][:10]
+	return [k for k in walk(root) if '.fftcalculator-check-' in k][:10]
 
 
 def installed_lock(app):
@@ -371,8 +371,8 @@ def g_junctions(m, ctx):
 
 def g_junction_root(m, ctx):
 	"""cache\\, tmp\\ and the database's pydata\\ each itself a junction to a folder outside (a user moving them to
-	another drive). Build 19d's RemoveLongTree runs rd /s /q on \\\\?\\<app>\\cache and tmp after Inno's own
-	[UninstallDelete]: what they point at must stay untouched."""
+	another drive). Build 19d's RemoveLongTree (RemoveLongPathLeftovers since 2026-12-28) runs rd /s /q on
+	\\\\?\\<app>\\cache and tmp after Inno's own [UninstallDelete]: what they point at must stay untouched."""
 	out = os.path.join(m.out, 'jr')
 	app, data = os.path.join(out, 'a', L.FOLDER), named(out, 'd')
 	os.makedirs(out)
@@ -401,11 +401,11 @@ def g_junction_root(m, ctx):
 	m.step('the junctions themselves gone, and the database folder', not any(os.path.lexists(l) for l in links.values())
 	       and not os.path.exists(data), left=[n for n, l in links.items() if os.path.lexists(l)])
 	log = log_text(f.get('log'))
-	m.note('RemoveLongTree in the log', lines=[ln.strip() for ln in log.splitlines() if 'rd, long paths' in ln
-	                                           or 'Not removed (not a program' in ln][:6])
+	m.note('RemoveLongPathLeftovers in the log', lines=[ln.strip() for ln in log.splitlines() if 'rd, long paths' in ln
+	                                                    or 'Not removed (not a program' in ln][:6])
 	M.ensure_clean(m, out)
 	# The database folder itself a junction (the database kept on another drive through a link). Intended in 19e
-	# (plasmacoop-96, 2026-12-09): its contents are the database and go; the link goes; the folder it pointed at stays,
+	# (fftcalculator-96, 2026-12-09): its contents are the database and go; the link goes; the folder it pointed at stays,
 	# empty; links inside are removed, never followed; nothing beside that folder is touched. But Inno 6.7's Setup and
 	# uninstaller turn on Windows' RedirectionGuard by default ("blocks traversal of NTFS junctions and symbolic links
 	# created by unprivileged users", Inno's whatsnew), and the .iss leaves RedirectionGuard alone, so a junction made
@@ -574,7 +574,7 @@ def g_locked(m, ctx):
 		release(p, stop)
 	if f.get('entry_gone') and not f.get('folder_gone'):
 		m.finding('an uninstall that meets a file in use removes the uninstall entry and leaves files behind: an orphan '
-		          'folder nothing will remove (Settings no longer lists PlasmaCoop)', left=f.get('left_files'),
+		          'folder nothing will remove (Settings no longer lists FFTCalculator)', left=f.get('left_files'),
 		          rc=f.get('rc'), log=f.get('log_problems'))
 	time.sleep(1)
 	if make.installed():
@@ -602,7 +602,7 @@ def _running_case(m, ctx, out, app, data, label):
 	           HOMEPATH=os.path.splitdrive(home)[1], APPDATA=os.path.join(home, 'Roaming'),
 	           LOCALAPPDATA=os.path.join(home, 'Local'))
 	data_before = walk(data)
-	p = subprocess.Popen([L.prog(app, 'python', 'pythonw.exe'), '-I', L.prog(app, 'PlasmaCoop.pyw')],
+	p = subprocess.Popen([L.prog(app, 'python', 'pythonw.exe'), '-I', L.prog(app, 'FFTCalculator.pyw')],
 	                     cwd=L.prog(app, 'app'), env=env)
 	t = time.monotonic()
 	while time.monotonic() - t < 60 and not os.path.isdir(os.path.join(app, 'cache')):
@@ -623,7 +623,7 @@ def _running_case(m, ctx, out, app, data, label):
 	m.note(f'{label}: uninstall while the app runs: what happened', app_exit=p.poll(), processes_after=still,
 	       **{k: f.get(k) for k in ('rc', 'finished', 'seconds', 'entry_gone', 'folder_gone', 'left_files',
 	                                'log_problems', 'copy_left')})
-	refused_ok(m, label, f, app, prog_before, data, data_before, 'Another PlasmaCoop program is running')
+	refused_ok(m, label, f, app, prog_before, data, data_before, 'Another FFTCalculator program is running')
 	m.step(f'{label}: the app still running after the refusal', p.poll() is None and bool(still), processes_after=still)
 	if f.get('entry_gone') and not f.get('folder_gone'):
 		m.finding(f'{label}: uninstalling while the app runs removes the entry but leaves files (an orphan folder)',
@@ -671,7 +671,7 @@ def g_concurrent(m, ctx):
 	m.step('two uninstallers at once: everything gone, database untouched, no process left',
 	       f['folder_gone'] and f['entry_gone'] and f['hkcu_gone'] and f['shortcuts_gone'] and f['no_process']
 	       and f['data_unchanged'], **f)
-	refused = ['Refused: Another PlasmaCoop program is running' in log_text(lg) for lg in logs]
+	refused = ['Refused: Another FFTCalculator program is running' in log_text(lg) for lg in logs]
 	m.note('two uninstallers at once: exit codes, and which one refused (the one lock)', rcs=rcs, refused=refused)
 
 
@@ -796,7 +796,7 @@ def g_dataroot(m, ctx):
 			winreg.SetValueEx(k, 'v', 0, winreg.REG_SZ, 'y')
 		f = uninstall(m, ['/DELETEDATABASE'])
 		left = sorted(walk(shared))
-		m.step('extra values and a subkey under HKCU\\Software\\PlasmaCoop: removed with the key', f.get('hkcu_gone'),
+		m.step('extra values and a subkey under HKCU\\Software\\FFTCalculator: removed with the key', f.get('hkcu_gone'),
 		       hkcu_gone=f.get('hkcu_gone'))
 		m.step("the database folder deleted whole, the user's own files in it too (Graham, 2026-12-09: all files in the "
 		       "DB folder)", not os.path.exists(shared), left=left)
@@ -1039,7 +1039,7 @@ ARCHIVE_HOLDER = (
 
 
 def g_archive_open(m, ctx):
-	"""A program other than PlasmaCoop (plain sqlite3, so no mutex) with the archive open (WAL mode, a read under way):
+	"""A program other than FFTCalculator (plain sqlite3, so no mutex) with the archive open (WAL mode, a read under way):
 	since build 19e /DELETEDATABASE refuses and names it, changing nothing; an uninstall that keeps the database goes
 	ahead; released, the archive is whole and /DELETEDATABASE removes everything. The app's own code: see archivelock."""
 	out = os.path.join(m.out, 'o')
@@ -1112,7 +1112,7 @@ def g_longapp(m, ctx):
 
 
 def g_plainlock(m, ctx):
-	"""Only a user's file held open (tmp\\held.txt), none of PlasmaCoop's: since build 19e the uninstall refuses and
+	"""Only a user's file held open (tmp\\held.txt), none of FFTCalculator's: since build 19e the uninstall refuses and
 	names it, so no orphan folder is left for Setup to refuse; released, the uninstaller removes everything."""
 	out = os.path.join(m.out, 'k')
 	app, data = os.path.join(out, 'a', L.FOLDER), named(out, 'd')
@@ -1143,7 +1143,7 @@ def g_plainlock(m, ctx):
 
 def g_datafolder(m, ctx):
 	"""Build 2026.12.10's database folder (Graham, 2026-12-10: the program folder and the data folder are the only two
-	paths): used exactly as chosen, whatever its name. Setup takes a new or empty folder or a PlasmaCoop database
+	paths): used exactly as chosen, whatever its name. Setup takes a new or empty folder or an FFTCalculator database
 	already (its ID file, or an older install's pydata\\); it refuses a folder holding other files (a
 	THEMIS-FFT-CALCULATOR folder of the user's own too), one inside program\\, tmp\\ or cache\\, and a path in device
 	form. /DELETEDATABASE deletes the folder whole when it holds this install's ID, whatever its name, and the files
@@ -1218,8 +1218,8 @@ def g_datafolder(m, ctx):
 		text = log_text(log)
 		said = [ln[24:].strip() for ln in text.splitlines() if "not taken as this install's" in ln][:2]
 		m.step(f"{label}: not taken as this install's: no ID written to it, none in the registry, and Setup's log says "
-		       'which item is not PlasmaCoop\'s', not L.id_in(folder) and not L.install_id() and bool(said)
-		       and "which is not PlasmaCoop's" in ' '.join(said), said=said, folder_id=L.id_in(folder),
+		       'which item is not FFTCalculator\'s', not L.id_in(folder) and not L.install_id() and bool(said)
+		       and "which is not FFTCalculator's" in ' '.join(said), said=said, folder_id=L.id_in(folder),
 		       registry_id=L.install_id())
 		f = uninstall(m, ['/DELETEDATABASE'])
 		kept = [ln[24:].strip() for ln in log_text(f.get('log')).splitlines() if 'The database is kept' in ln][:2]
@@ -1249,7 +1249,7 @@ def g_datafolder(m, ctx):
 		       gone=sorted(set(before) - set(used))[:10])
 		not_taken('that registered folder', log, legacy, used)
 	# (e) A database kept from before (pydata\, no ID) that also holds the user's own file, chosen in Setup: taken (a
-	# PlasmaCoop database), not as this install's.
+	# FFTCalculator database), not as this install's.
 	mixed = os.path.join(out, 'kept db with my file')
 	plant(mixed, {os.path.join('pydata', 'mms1', 'old.cdf'): "an older install's", 'my notes.txt': "the user's"})
 	before = walk(mixed)
@@ -1340,8 +1340,8 @@ def g_archivelock(m, ctx):
 	db = os.path.join(data, 'pydata', 'mms_preprocessed.sqlite')
 	plant(data, {os.path.join('pydata', 'mms1', 'x.cdf'): 'cdf', os.path.join('batches', 'b', 'run.log'): 'r'})
 	stop = os.path.join(out, 'stop_archive')
-	env = dict(os.environ, PLASMACOOP_CONFIG=os.path.join(app, 'plasmacoop_config.json'), MPLBACKEND='Agg')
-	env.pop('PLASMACOOP_LOCK', None)
+	env = dict(os.environ, FFTCALCULATOR_CONFIG=os.path.join(app, 'fftcalculator_config.json'), MPLBACKEND='Agg')
+	env.pop('FFTCALCULATOR_LOCK', None)
 	p = subprocess.Popen([L.prog(app, 'python', 'pythonw.exe'), '-I', '-c', ARCHIVE_APP_HOLDER, db, stop],
 	                     cwd=L.prog(app, 'app'), env=env)
 	wait_file(stop + '.ready', p)
@@ -1355,7 +1355,7 @@ def g_archivelock(m, ctx):
 			data_before = walk(data)
 			f = uninstall(m, extra)
 			label = 'the archive open in another program, uninstall' + (' /DELETEDATABASE' if extra else '')
-			refused_ok(m, label, f, app, prog_before, data, data_before, 'Another PlasmaCoop program is running')
+			refused_ok(m, label, f, app, prog_before, data, data_before, 'Another FFTCalculator program is running')
 		open(stop + '.close', 'w').close()
 		closed = wait_file(stop + '.closed', p, 30)
 		m.step('its connection closed, the program still running: the lock still held', closed and p.poll() is None
@@ -1363,7 +1363,7 @@ def g_archivelock(m, ctx):
 		data_before = walk(data)
 		f = uninstall(m, ['/DELETEDATABASE'])
 		refused_ok(m, 'no file of the database open, the program still running, uninstall /DELETEDATABASE', f, app,
-		           prog_before, data, data_before, 'Another PlasmaCoop program is running')
+		           prog_before, data, data_before, 'Another FFTCalculator program is running')
 	finally:
 		open(stop, 'w').close()
 		try:
@@ -1378,7 +1378,7 @@ def g_archivelock(m, ctx):
 
 
 def g_idcheck(m, ctx):
-	"""Build 19e's install ID: Setup writes it to the database folder (.plasmacoop_install_id) and the registry
+	"""Build 19e's install ID: Setup writes it to the database folder (.fftcalculator_install_id) and the registry
 	(InstallId), and /DELETEDATABASE deletes a database folder only when the two agree. The file gone, another install's
 	ID, or none recorded: kept, and the log says why. Kept through Setup again; installed again over a kept database
 	without its ID file: none (2026.12.10), with it: a new one; spaces and a line end around it still count."""
@@ -1546,7 +1546,7 @@ def g_race(m, ctx):
 		plant(data, {os.path.join('pydata', 'mms1', 'x.cdf'): 'cdf'})
 		data_before = walk(data)
 		stop = os.path.join(out, f'stop_race_{label}')
-		p = subprocess.Popen([sys.executable, '-I', '-c', RACE_HOLDER, L.prog(app, 'PlasmaCoop.pyw'), stop, target])
+		p = subprocess.Popen([sys.executable, '-I', '-c', RACE_HOLDER, L.prog(app, 'FFTCalculator.pyw'), stop, target])
 		f, opened = {}, ''
 		try:
 			f = uninstall(m, extra, timeout=900)
@@ -1707,7 +1707,7 @@ def hidden_desktop_run(cmd, timeout):
 	                               ctypes.POINTER(_ProcessInfo))
 	k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
 	k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-	name = f'plasmacoop-gaps-{os.getpid()}-{int(time.time() * 1000) % 10 ** 9}'
+	name = f'fftcalculator-gaps-{os.getpid()}-{int(time.time() * 1000) % 10 ** 9}'
 	hdesk = u32.CreateDesktopW(name, None, None, 0, 0x10000000, None)       # GENERIC_ALL
 	if not hdesk:
 		return {'error': f'CreateDesktopW failed ({ctypes.get_last_error()})'}
@@ -1753,7 +1753,7 @@ def hidden_desktop_run(cmd, timeout):
 def g_applink(m, ctx):
 	"""The program folder moved elsewhere and a junction (made without elevation) left in its place, then uninstalled
 	the usual way, through the link: as Settings > Apps runs it and silently. Inno 6.7's uninstaller turns on
-	RedirectionGuard: does it reach the script's InitializeUninstall, or fail first on unins000.dat (plasmacoop-96's
+	RedirectionGuard: does it reach the script's InitializeUninstall, or fail first on unins000.dat (fftcalculator-96's
 	question, 2026-12-09)? Each run on a desktop of its own, so a box cannot reach the screen. Then the folder is put
 	back and uninstalled."""
 	out = os.path.join(m.out, 'al')
@@ -1873,7 +1873,7 @@ def main(argv=()):
 				kill_under(os.path.join(out, ''))  # anything still running from the run folder (the app, a stuck copy)
 				M.ensure_clean(m, out)
 				left = renamed_left(out)
-				m.step('Anti: nothing left under a temporary name by the in-use check (*.plasmacoop-check-*)', not left,
+				m.step('Anti: nothing left under a temporary name by the in-use check (*.fftcalculator-check-*)', not left,
 				       left=left)
 				m.step('Anti: nothing appeared on screen (watchdog)', len(dog.seen) == shown, windows=dog.seen[shown:])
 				m.step('Anti: no console or Terminal window appeared', len(dog.consoles) == consoles,

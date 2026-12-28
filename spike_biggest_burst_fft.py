@@ -439,7 +439,7 @@ def stream_probe_matrix(probe, key, st, ts, n_chan, vmin):
         # place: gen_fft built this frame and nothing else holds it.
         fft_rows.loc[fft_rows['frequency'] == 0, 'frequency'] = 1
 
-        channel_of_frequency = {f: channelize(f) for f in fft_rows['frequency'].unique()}
+        channel_of_frequency = {freq: channelize(freq) for freq in fft_rows['frequency'].unique()}
         channel = fft_rows['frequency'].map(channel_of_frequency).values.astype(int)
 
         # Floor division into display columns, not np.digitize against arange edges:
@@ -683,7 +683,7 @@ def main():
     if plot_dt > DISPLAY_DT:
         print(f'Plot downsampled: {DISPLAY_DT:g} s -> {plot_dt:.3g} s cells '
               f'({MAX_DISPLAY_COLS} col cap); CSV/Excel keep full {DISPLAY_DT:g} s.')
-    if all(plot_grids[f][probe] is None for f in FIELDS for probe in PROBES):
+    if all(plot_grids[field_key][probe] is None for field_key in FIELDS for probe in PROBES):
         raise RuntimeError('No FFT data for any field/probe in the window — nothing to plot.')
 
     # Figure grid: one row per probe (first probe at the top), one column per field
@@ -734,7 +734,7 @@ def main():
         cbar.update_ticks()
         cbar.set_label(rf'$\log_{{10}}$ $|{field}|$ power $\;{spec["units"]}$')
 
-    fields_label = ' & '.join(f'$|{f}|$' for f in FIELDS)
+    fields_label = ' & '.join(f'$|{field_key}|$' for field_key in FIELDS)
     fig.suptitle(
         rf'{fields_label} power spectrograms — {DAY:%Y-%m-%d} '
         rf'({st:%H:%M:%S}–{ts:%H:%M:%S} UTC),  {PAD * 2:g}s window / '

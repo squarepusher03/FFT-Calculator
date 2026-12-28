@@ -1,5 +1,5 @@
 #!/bin/bash
-# vmlab (PlasmaCoop's test VMs) from WSL: vm/vmlab <command> ...   (vm/vmlab.py says what each does)
+# vmlab (FFTCalculator's test VMs) from WSL: vm/vmlab <command> ...   (vm/vmlab.py says what each does)
 # VirtualBox is a Windows program, so this runs vmlab.py under the Windows venv's Python (another: VENV=/mnt/x/.venv).
 # The arguments that are host paths (init's folder, push's source, pull's destination, screenshot's file, iso-info's
 # ISO, --iso, --lab) are handed over in their Windows form, existing or not. Nothing else is touched: a guest path

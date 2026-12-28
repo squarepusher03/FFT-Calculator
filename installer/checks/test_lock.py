@@ -12,7 +12,7 @@ owner.txt: "<who> <time> pid <Windows pid> created <the process's creation time,
 is live while a process with that pid AND that creation time runs (OpenProcess, GetExitCodeProcess == 259,
 GetProcessTimes), so a reused pid is not mistaken for the holder. An abandoned lock (its holder gone) is moved aside
 and taken; one whose holder cannot be checked (no creation time: made by hand, or by an older script) counts as live
-and is never taken. The same process, or a child given the token in PLASMACOOP_TEST_LOCK, runs inside the lock it
+and is never taken. The same process, or a child given the token in FFTCALCULATOR_TEST_LOCK, runs inside the lock it
 holds (nested) without taking or releasing it.
 
 The slot. Setup installs per user under one AppId, so one install is registered at a time, and a test install takes
@@ -23,7 +23,7 @@ the place of any other. With the lock, a test run first clears the slot:
     over the same database, from the newest Setup without a test failure (newest_working_setup), and its settings
     file is put back. So it is kept up to date with the latest working version.
 Never: while another live session holds the lock (observed or tested); while it is in use (a process runs from its
-folder, or a PlasmaCoop program holds the one lock, instance_lock.NAME; its own uninstaller also refuses then); when
+folder, or an FFTCalculator program holds the one lock, instance_lock.NAME; its own uninstaller also refuses then); when
 its program folder or database folder is a link or is reached through one (an older build's uninstaller would go
 through it and orphan the files, ug_1209_131826); never with /DELETEDATABASE: the database folder stays, and its path
 is logged.
@@ -64,9 +64,9 @@ STATE = os.path.normpath(os.path.join(make.BUILD_ROOT, 'test_state'))
 LEDGER = os.path.join(STATE, 'ledger.json')
 REAL = os.path.join(STATE, 'real_install.json')
 REAL_SETTINGS = os.path.join(STATE, 'real_settings.json')
-ENV = 'PLASMACOOP_TEST_LOCK'
-SETTINGS = 'plasmacoop_config.json'
-KEY = r'Software\PlasmaCoop'
+ENV = 'FFTCALCULATOR_TEST_LOCK'
+SETTINGS = 'fftcalculator_config.json'
+KEY = r'Software\FFTCalculator'
 QUIET = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART']
 STILL_ACTIVE = 259
 
@@ -335,7 +335,7 @@ def in_use(location):
 	if running:
 		return f'it is in use: {", ".join(running)} runs from {location}'
 	if mutex_held(instance_lock.NAME):
-		return ('it is in use: a PlasmaCoop program holds the lock (the app, its Setup or uninstaller, or a program '
+		return ('it is in use: an FFTCalculator program holds the lock (the app, its Setup or uninstaller, or a program '
 		        'using its database)')
 	return ''
 
@@ -378,7 +378,7 @@ def clear_slot(log=print):
 	data_root = _hkcu('DataRoot')
 	test = is_test_copy(loc)
 	what = 'A test copy' if test else 'The real install'
-	head = f'{what} of PlasmaCoop {info["version"]} is installed in {loc}'
+	head = f'{what} of FFTCalculator {info["version"]} is installed in {loc}'
 	links = links_on(loc) + (links_on(data_root.replace('/', '\\')) if data_root else [])
 	if links:
 		return (f'{head}, and it is not uninstalled automatically: {", ".join(links)} is a link (junction or symbolic '
@@ -476,7 +476,7 @@ def restore_real(log=print):
 		_write_json(path, merged)
 		os.remove(rec['settings'])
 	os.remove(REAL)
-	return f'Real install back: PlasmaCoop {info["version"]} in {rec["location"]} (was {rec["version"]}).'
+	return f'Real install back: FFTCalculator {info["version"]} in {rec["location"]} (was {rec["version"]}).'
 
 
 # --------------------------------------------------------------------------------------------------- the ledger
@@ -544,7 +544,7 @@ def working(setup):
 
 def newest_working_setup():
 	"""(the newest Setup in output\\ without a test failure, '') or (None, why)."""
-	found = glob.glob(os.path.join(make.BUILD_ROOT, 'output', 'PlasmaCoop-Setup-*.exe'))
+	found = glob.glob(os.path.join(make.BUILD_ROOT, 'output', 'FFTCalculator-Setup-*.exe'))
 	found.sort(key=lambda p: tuple(int(x) for x in make.setup_version(p).split('.')), reverse=True)
 	whys = []
 	for p in found:

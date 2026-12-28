@@ -50,7 +50,7 @@ foreach ($r in $roots) {
 foreach ($v in 'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONUSERBASE', 'VIRTUAL_ENV', 'CONDA_PREFIX') {
 	if ([Environment]::GetEnvironmentVariable($v)) { $found += "environment: $v" }
 }
-if (-not $NoInstall -and (Test-Path $uninstallKey)) { $found += "PlasmaCoop is installed already: $uninstallKey" }
+if (-not $NoInstall -and (Test-Path $uninstallKey)) { $found += "FFTCalculator is installed already: $uninstallKey" }
 Save-Json 'precheck.json' @{ clean = ($found.Count -eq 0); found = $found; notes = $notes; user = $env:USERNAME;
 	windows = (Get-CimInstance Win32_OperatingSystem).Caption; build = [Environment]::OSVersion.Version.ToString() }
 foreach ($n in $notes) { Say "note: $n" }
@@ -58,7 +58,7 @@ if ($found.Count -gt 0) {
 	foreach ($f in $found) { Say "NOT CLEAN: $f" }
 	exit 10
 }
-Say 'clean VM: no Python, no Python packages, no PlasmaCoop'
+Say 'clean VM: no Python, no Python packages, no FFTCalculator'
 
 # ---------------------------------------------------------------------------- 2. Setup, silently
 if (-not $NoInstall) {
@@ -75,7 +75,7 @@ if (-not $NoInstall) {
 	Say ("Setup exited {0} after {1:N0} s" -f $p.ExitCode, $took)
 	if ($p.ExitCode -ne 0) { exit 11 }
 }
-if (-not (Test-Path $uninstallKey)) { Say 'no PlasmaCoop install registered after Setup'; exit 12 }
+if (-not (Test-Path $uninstallKey)) { Say 'no FFTCalculator install registered after Setup'; exit 12 }
 $loc = (Get-ItemProperty $uninstallKey).InstallLocation.TrimEnd('\')
 $python = Join-Path $loc 'program\python\python.exe'
 $app = Join-Path $loc 'program\app'
@@ -123,7 +123,7 @@ if ($left.Count -gt 0) { Say "LEFT RUNNING from the install: $($left.Count) proc
 if ($rc -ne 0 -and (Test-Path -LiteralPath $session)) {
 	Copy-Item -LiteralPath $session -Destination (Join-Path $results 'session') -Recurse -Force -ErrorAction SilentlyContinue
 } elseif (Test-Path -LiteralPath $session) {
-	foreach ($n in 'guard.log', 'plasmacoop_config.json') {
+	foreach ($n in 'guard.log', 'fftcalculator_config.json') {
 		$f = Join-Path $session $n
 		if (Test-Path -LiteralPath $f) { Copy-Item -LiteralPath $f -Destination $results }
 	}

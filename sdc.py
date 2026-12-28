@@ -123,7 +123,7 @@ def download(inst, mode, probes, t0, t1, data_dir, *, cancelled=None, log=print,
 		for folder in {os.path.dirname(path) for _listed_file, path in to_fetch}:
 			cdaweb._sweep_stale_parts(folder)
 		log(f'Downloading {len(to_fetch)} {inst.upper()} file(s) for MMS{probe} from the SDC, '
-		    f'{sum(f.size for f, _path in to_fetch) / 1e6:.0f} MB, one at a time ...')
+		    f'{sum(queued.size for queued, _path in to_fetch) / 1e6:.0f} MB, one at a time ...')
 		# _one stops when this is set; it sets it itself on a rate limit. One file at a time, so nothing else does.
 		stop = threading.Event()
 		download_started, n_bytes = time.monotonic(), 0

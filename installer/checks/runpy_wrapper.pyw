@@ -1,4 +1,4 @@
-"""Runs a script the way the installed launcher (installer/payload/PlasmaCoop.pyw) runs event_ui.py: under pythonw.exe
+"""Runs a script the way the installed launcher (installer/payload/FFTCalculator.pyw) runs event_ui.py: under pythonw.exe
 (no console, no stdout), through runpy.run_path(..., run_name='__main__'), so a spawned worker re-imports the target
 as __mp_main__.   pythonw.exe runpy_wrapper.pyw <script> <args...>"""
 import os

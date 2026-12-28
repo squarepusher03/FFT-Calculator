@@ -1,5 +1,5 @@
 """make check-all VISIBLE=1: the cases that put windows on the desktop, driven by window messages (no mouse, no
-keyboard, no screen reading). The Setup wizard, the uninstaller's questions and the PlasmaCoop window appear for a few
+keyboard, no screen reading). The Setup wizard, the uninstaller's questions and the FFTCalculator window appear for a few
 seconds each. Run only when nobody is using the PC: a click or a keypress into one of these windows changes the test.
 
 Window pictures are taken of each window by its own handle (PrintWindow), never of the screen.
@@ -316,7 +316,7 @@ def v_make_install(m, ctx):
 	if not wiz:
 		proc.kill()
 		return
-	texts = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should PlasmaCoop be installed'])
+	texts = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should FFTCalculator be installed'])
 	drv.shot(wiz, 'dir')
 	ed = edits(drv.page(wiz))
 	default_dir = ed[0][2] if ed else None
@@ -380,7 +380,7 @@ def v_make_install(m, ctx):
 	       'Create a desktop shortcut' in memo and "Copy the README (README.md) into the program's folder" in memo,
 	       tasks=memo[memo.find('Additional tasks'):][:300] if 'Additional tasks' in memo else None)
 	click(drv.button(wiz, 'Install'))
-	texts = wait_on_page(drv, wiz, ['Completing the PlasmaCoop Setup Wizard', 'Setup has finished'], 600)
+	texts = wait_on_page(drv, wiz, ['Completing the FFTCalculator Setup Wizard', 'Setup has finished'], 600)
 	drv.shot(wiz, 'finished')
 	m.step('the install finished', bool(texts))
 	ok, facts = M.readme_facts(app)
@@ -388,7 +388,7 @@ def v_make_install(m, ctx):
 	       'with every section of it', ok, **facts)
 	click(drv.button(wiz, 'Finish'))
 	pid, hwnd = app_window(app)
-	m.step('Finish starts PlasmaCoop ("Start PlasmaCoop" ticked by default)', hwnd is not None)
+	m.step('Finish starts FFTCalculator ("Start FFTCalculator" ticked by default)', hwnd is not None)
 	try:
 		said = proc.communicate(timeout=120)[0]
 	except subprocess.TimeoutExpired:
@@ -416,12 +416,12 @@ def v_make_install(m, ctx):
 		drv.answer(b[0], ('No',), (7,))
 	time.sleep(5)
 	m.step('uninstall answered No: nothing removed', b is not None and make.installed() is not None
-	       and os.path.exists(L.prog(app, 'PlasmaCoop.pyw')), box=b and b[1])
+	       and os.path.exists(L.prog(app, 'FFTCalculator.pyw')), box=b and b[1])
 	proc = subprocess.Popen([sys.executable, '-I', '-X', 'utf8', os.path.join(os.path.dirname(HERE), 'make.py'), 'uninstall'],
 	                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8', errors='replace')
 	drv = Driver(m, proc, 'make_uninstall')
 	b = drv.box(60)
-	m.step('make uninstall asks "remove PlasmaCoop?"', b is not None and 'PlasmaCoop' in b[1], box=b and b[1])
+	m.step('make uninstall asks "remove FFTCalculator?"', b is not None and 'FFTCalculator' in b[1], box=b and b[1])
 	if b:
 		drv.answer(b[0], ('Yes',), (6,))
 	# Then the database question (No, the default, keeps it), then "removed".
@@ -526,7 +526,7 @@ def installed_files(app):
 
 
 def v_running(m, ctx):
-	"""Setup and the uninstaller while the PlasmaCoop window is open: Setup refuses and leaves the install as it was (since
+	"""Setup and the uninstaller while the FFTCalculator window is open: Setup refuses and leaves the install as it was (since
 	build 19 it never replaces a program that is running); with the window closed it upgrades; the uninstaller removes all
 	or nothing."""
 	out = os.path.join(m.out, 'v4')
@@ -578,7 +578,7 @@ def v_damaged(m, ctx):
 	"""A truncated Setup, a corrupt unins000.dat, two Setups at once."""
 	out = os.path.join(m.out, 'v5')
 	os.makedirs(out)
-	half = os.path.join(out, 'PlasmaCoop-Setup-truncated.exe')
+	half = os.path.join(out, 'FFTCalculator-Setup-truncated.exe')
 	with open(ctx['new'], 'rb') as src, open(half, 'wb') as dst:
 		dst.write(src.read(os.path.getsize(ctx['new']) // 2))
 	app = os.path.join(out, 'trunc', L.FOLDER)
@@ -594,7 +594,7 @@ def v_damaged(m, ctx):
 		subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
 		rc = 'hung'
 	m.step('truncated Setup: refuses, nothing installed', rc not in (0, 'hung') and make.installed() is None
-	       and not os.path.exists(L.prog(app, 'PlasmaCoop.pyw')), rc=rc, box=b and b[1])
+	       and not os.path.exists(L.prog(app, 'FFTCalculator.pyw')), rc=rc, box=b and b[1])
 
 	app = os.path.join(out, 'dat', L.FOLDER)
 	M.run_setup(ctx['new'], f'/DIR={app}', f'/DATAROOT={os.path.join(out, "d2")}')
@@ -608,7 +608,7 @@ def v_damaged(m, ctx):
 		drv.answer(b[0], ('OK',), (1, 2))
 	time.sleep(5)
 	m.step('corrupt unins000.dat: the uninstaller stops with a message, removes nothing',
-	       make.installed() is not None and os.path.exists(L.prog(app, 'PlasmaCoop.pyw')), box=b and b[1])
+	       make.installed() is not None and os.path.exists(L.prog(app, 'FFTCalculator.pyw')), box=b and b[1])
 	rc = M.run_setup(ctx['new'], f'/DIR={app}')
 	facts = M.uninstall_and_measure(m, app)
 	m.step('recovery: Setup again over it, then uninstall, removes everything', rc == 0 and facts.get('folder_gone')
@@ -648,7 +648,7 @@ def v_drive_root(m, ctx):
 	try:
 		rc = M.run_setup(ctx['new'], f'/DIR={letter}\\', f'/DATAROOT={os.path.join(out, "d")}', log=os.path.join(out, 'root_dir.log'))
 		m.step('a drive root as program folder: installs into <drive>\\THEMIS-FFT-CALCULATOR', rc == 0
-		       and os.path.isfile(L.prog(os.path.join(fake, L.FOLDER), 'PlasmaCoop.pyw')), rc=rc,
+		       and os.path.isfile(L.prog(os.path.join(fake, L.FOLDER), 'FFTCalculator.pyw')), rc=rc,
 		       said=M.refusal_reason(os.path.join(out, 'root_dir.log'))[:160])
 		if make.installed():
 			M.uninstall_and_measure(m, os.path.join(fake, L.FOLDER))
@@ -720,7 +720,7 @@ def v_wizard_upgrade(m, ctx):
 	if not wiz:
 		proc.kill()
 		return
-	texts = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should PlasmaCoop be installed'])
+	texts = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should FFTCalculator be installed'])
 	drv.shot(wiz, 'dir')
 	ed = edits(drv.page(wiz))
 	shown = ed[0][2] if ed else None
@@ -735,7 +735,7 @@ def v_wizard_upgrade(m, ctx):
 	if b:
 		drv.shot(b[0], 'refusal')
 		drv.answer(b[0], ('OK',), (1, 2))
-	still = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should PlasmaCoop be installed'], 10)
+	still = wait_on_page(drv, wiz, ['Select Destination Location', 'Where should FFTCalculator be installed'], 10)
 	m.step('another folder while installed: refused by a box naming the installed folder; the page stays',
 	       b is not None and 'already installed in' in b[1] and bool(still), box=b and b[1])
 	if not set_text(ed[0][0], app):
@@ -757,7 +757,7 @@ def v_wizard_upgrade(m, ctx):
 	wait_on_page(drv, wiz, ['Ready to Install'])
 	drv.shot(wiz, 'ready')
 	click(drv.button(wiz, 'Install'))
-	texts = wait_on_page(drv, wiz, ['Completing the PlasmaCoop Setup Wizard', 'Setup has finished'], 600)
+	texts = wait_on_page(drv, wiz, ['Completing the FFTCalculator Setup Wizard', 'Setup has finished'], 600)
 	m.step('the upgrade finished', bool(texts))
 	click(drv.button(wiz, 'Finish'))
 	pid, hwnd = app_window(app)
@@ -812,7 +812,7 @@ def v_one_lock(m, ctx):
 	if rc != 0:
 		return
 	lock = installed_lock(app)
-	m.step('no PlasmaCoop program holds the lock before the scenario', not lock_held(lock.NAME), lock=lock.NAME)
+	m.step('no FFTCalculator program holds the lock before the scenario', not lock_held(lock.NAME), lock=lock.NAME)
 
 	def refused_start(label):
 		lnk = (L.shortcuts() or {}).get('start') or {}
@@ -828,8 +828,8 @@ def v_one_lock(m, ctx):
 		except subprocess.TimeoutExpired:
 			code = 'timeout'
 			subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
-		m.step(f'{label}: the app started from the shortcut is refused (its box: another PlasmaCoop program is running; '
-		       f'exit {lock.BUSY_EXIT}; no window of its own)', b is not None and 'Another PlasmaCoop program is running'
+		m.step(f'{label}: the app started from the shortcut is refused (its box: another FFTCalculator program is running; '
+		       f'exit {lock.BUSY_EXIT}; no window of its own)', b is not None and 'Another FFTCalculator program is running'
 		       in b[1] and code == lock.BUSY_EXIT and not own, box=b and b[1][:200], exit=code, windows=len(own))
 
 	# 1. The window open.
@@ -843,7 +843,7 @@ def v_one_lock(m, ctx):
 	db = os.path.join(out, 'other program.sqlite')
 	code = ('import sys\nimport instance_lock, preproc_archive\ntry:\n    preproc_archive._connect(sys.argv[1], create=True)\n'
 	        '    print("connected")\nexcept instance_lock.Busy:\n    print("busy")\n')
-	env = dict(os.environ, PLASMACOOP_CONFIG=os.path.join(app, 'plasmacoop_config.json'), MPLBACKEND='Agg')
+	env = dict(os.environ, FFTCALCULATOR_CONFIG=os.path.join(app, 'fftcalculator_config.json'), MPLBACKEND='Agg')
 	env.pop(lock.ENV, None)
 	r = subprocess.run([L.prog(app, 'python', 'python.exe'), '-I', '-c', code, db], cwd=L.prog(app, 'app'), env=env,
 	                   capture_output=True, text=True, timeout=180, creationflags=0x08000000)    # CREATE_NO_WINDOW

@@ -231,8 +231,8 @@ def _do_download(inst, mode, probe, trange, data_dir):
 		else:
 			mms.scm(probe=probe, trange=trange, time_clip=True, data_rate='brst', datatype=mode, latest_version=True, no_update=False)
 		del_data()
-	except Exception as e:
-		print(f'Download attempt for {inst} {trange} failed: {type(e).__name__}: {e}')
+	except Exception as exc:
+		print(f'Download attempt for {inst} {trange} failed: {type(exc).__name__}: {exc}')
 	print(f'[_do_download] {inst} {trange} -- mms.{inst}()+del_data() took {_time_mod.monotonic() - call_t0:.2f}s', flush=True)
 
 
@@ -258,7 +258,7 @@ def attempt_download(inst, mode, probe, start, end, data_dir):
 	"""
 	import time as _time_mod  # for the timing line printed at the end
 	call_t0 = _time_mod.monotonic()
-	probe_list = [str(p) for p in probe] if isinstance(probe, (list, tuple)) else [str(probe)]
+	probe_list = [str(probe_number) for probe_number in probe] if isinstance(probe, (list, tuple)) else [str(probe)]
 	trange = [start.strftime('%Y-%m-%d/%H:%M:%S'), end.strftime('%Y-%m-%d/%H:%M:%S')]
 
 	# Every download goes through acquisition._fetch: it takes _download_lock,
@@ -270,12 +270,13 @@ def attempt_download(inst, mode, probe, start, end, data_dir):
 	import acquisition
 	lock_t0 = _time_mod.monotonic()
 	field_letter = {'scm': 'B', 'edp': 'E', 'fgm': 'F'}.get(inst, inst)
-	for p in probe_list:
-		result = acquisition.Acquired(field_letter, (int(p),), start, end)
+	for probe_number in probe_list:
+		result = acquisition.Acquired(field_letter, (int(probe_number),), start, end)
 		# The download source comes from the settings file: CDAWeb (8 files at a time) unless it says 'sdc'.
-		_status, arrived = acquisition._fetch(acquisition._default_downloader(), inst, mode, (int(p),), start, end,
+		_status, arrived = acquisition._fetch(acquisition._default_downloader(), inst, mode, (int(probe_number),),
+		                                      start, end,
 		                                      data_dir, result, lambda: False, print)
-		for path in sorted(q for paths in arrived.values() for q in paths):
+		for path in sorted(arrived_path for paths in arrived.values() for arrived_path in paths):
 			if acquisition._is_rate_limit_page(acquisition._head(path)):
 				acquisition._remove(path, 'an SDC rate-limit (429) page, not counted', print)
 	print(f'[attempt_download] {inst} {trange} -- lock wait {lock_t0 - call_t0:.2f}s, spawn+run {_time_mod.monotonic() - lock_t0:.2f}s, total {_time_mod.monotonic() - call_t0:.2f}s', flush=True)
@@ -355,9 +356,10 @@ def _scan_cdf_files(data_dir, inst, mode, probe):
 	archived = []
 	if inst in ('scm', 'edp') and _archive_on():
 		import preproc_archive
-		on_disk = {os.path.basename(p) for _t, p in files}
-		archived = [(t, p) for t, p in preproc_archive.scan(data_dir, inst, mode, probe)
-		            if os.path.basename(p) not in on_disk]
+		on_disk = {os.path.basename(listed_path) for _t, listed_path in files}
+		archived = [(listed_time, listed_path)
+		            for listed_time, listed_path in preproc_archive.scan(data_dir, inst, mode, probe)
+		            if os.path.basename(listed_path) not in on_disk]
 	if archived:
 		# Sorted on the name, not the whole path: an archived path and an on-disk one may join their folders with
 		# different separators on Windows, and the later data version of a stamp must still sort last.
@@ -576,7 +578,8 @@ def _segments_from_pickle(pickle_path, fs, gap_factor=None):
 	breaks = np.flatnonzero(dt > max_contiguous_ns)
 	starts = np.concatenate(([0], breaks + 1))
 	ends   = np.concatenate((breaks, [len(times_ns) - 1]))
-	return [(pd.Timestamp(times_ns[s]), pd.Timestamp(times_ns[e])) for s, e in zip(starts, ends)]
+	return [(pd.Timestamp(times_ns[start_index]), pd.Timestamp(times_ns[end_index]))
+	        for start_index, end_index in zip(starts, ends)]
 
 
 def find_data_pickles(pickle_root, inst, mode, start, end, probe: int = 1, verify: bool = True):
@@ -644,8 +647,8 @@ def _epoch_datetime64(cdf, epoch_var):
 	epoch = cdf[epoch_var]
 	ends = pd.to_datetime(np.concatenate([np.asarray(epoch[0:1]), np.asarray(epoch[raw.size - 1:raw.size])]))
 	# Whole leap seconds between TT2000 and UTC, from each end; one value unless a leap second falls inside.
-	offsets = {int(round((int(e) - int(r) - _J2000_UTC_NS) / 1e9))
-	           for e, r in zip(ends.as_unit('ns').asi8, raw[[0, -1]])}
+	offsets = {int(round((int(end_utc_ns) - int(end_tt2000) - _J2000_UTC_NS) / 1e9))
+	           for end_utc_ns, end_tt2000 in zip(ends.as_unit('ns').asi8, raw[[0, -1]])}
 	if len(offsets) != 1:
 		return pd.to_datetime(cdf[epoch_var][:])
 	utc_ns = raw + (_J2000_UTC_NS + offsets.pop() * 1_000_000_000)
@@ -715,8 +718,8 @@ def _burst_records(cdf, cdf_path, key, probe):
 			# record (see _qf_good_mask); the decoded comparison is the fallback.
 			good = _qf_good_mask(cdf.raw_var(qf_var)[:])
 		except Exception:
-			qf = np.asarray(cdf[qf_var][:])
-			good = qf == 'GGG'
+			quality_flags = np.asarray(cdf[qf_var][:])
+			good = quality_flags == 'GGG'
 	else:
 		var  = cdf[f'mms{probe}_edp_dce_gse_brst_l2'][:]
 		time = _epoch_datetime64(cdf, f'mms{probe}_edp_epoch_brst_l2')
@@ -782,7 +785,7 @@ def _record_runs(time, good):
 	diffs  = np.diff(padded.astype(np.int8))
 	run_starts = np.flatnonzero(diffs == 1)
 	run_ends   = np.flatnonzero(diffs == -1) - 1
-	return [(time[s], time[e]) for s, e in zip(run_starts, run_ends)]
+	return [(time[start_index], time[end_index]) for start_index, end_index in zip(run_starts, run_ends)]
 
 
 @lru_cache(maxsize=None)
@@ -825,8 +828,8 @@ def _scm_good_segments(cdf_path, probe):
 			# risk a wrong mask.
 			print(f'[_scm_good_segments] {cdf_path} raw_var qf path failed ({type(exc).__name__}: {exc}) -- falling back to string decode', flush=True)
 			qf_t0 = _time_mod.monotonic()
-			qf = np.asarray(cdf[qf_var][:])
-			good = (qf == 'GGG')
+			quality_flags = np.asarray(cdf[qf_var][:])
+			good = (quality_flags == 'GGG')
 			print(f'[_scm_good_segments] {cdf_path} qf read+compared (string fallback) in {_time_mod.monotonic() - qf_t0:.2f}s', flush=True)
 	return _record_runs(time, good)
 
@@ -1013,9 +1016,9 @@ def ensure_data_pickle(cdf_path, pickle_root, key, corrupted_log=None, lock=None
 		print(f'Generating data pickle from {os.path.basename(cdf_path)}...')
 		try:
 			df = _cdf_to_df(cdf_path, key, probe=probe)
-		except Exception as e:
+		except Exception as exc:
 			size = os.path.getsize(cdf_path)
-			print(f'Bad CDF, deleting: {os.path.basename(cdf_path)} — {size} bytes, {type(e).__name__}: {e}')
+			print(f'Bad CDF, deleting: {os.path.basename(cdf_path)} — {size} bytes, {type(exc).__name__}: {exc}')
 			try:
 				os.remove(cdf_path)
 			except PermissionError:
@@ -1306,7 +1309,7 @@ def _good_run_bounds(t, fs, gap_factor=None):
 
 def _as_segments(runs):
 	"""int64 ns (start, end) rows as a list of (Timestamp, Timestamp) pairs."""
-	return [(pd.Timestamp(s), pd.Timestamp(e)) for s, e in runs]
+	return [(pd.Timestamp(run_start), pd.Timestamp(run_end)) for run_start, run_end in runs]
 
 
 def _segments_from_cdf(cdf_path, key, fs, probe, gap_factor=None):
@@ -1526,9 +1529,21 @@ def pair_with_next_cdf(data_files, data_dir, inst, mode, probe: int = 1, check=N
 	return paired
 
 
+class MissingVariables(ValueError):
+	"""A CDF that opens but lacks a variable the app reads: not a damaged download, a file of another make. MMS4's
+	EDP burst files from 2023-07-04 on are such files: they hold the 2-D spin-plane field (Ex, Ey in DSL,
+	mms4_edp_dce_dsl2d_brst_l2) and no mms4_edp_dce_gse_brst_l2 or any other 3-D E. missing: the names asked for
+	and not there; present: every variable the file holds."""
+
+	def __init__(self, cdf_path, missing, present):
+		self.missing, self.present = tuple(missing), tuple(present)
+		super().__init__(f'{os.path.basename(cdf_path)} has no {", ".join(self.missing)}; '
+		                 f'it holds {", ".join(self.present)}')
+
+
 def _check_cdf(cdf_path, key, probe):
 	"""Raise unless the first and last record of every variable _cdf_to_df
-	reads from this CDF can be read."""
+	reads from this CDF can be read; MissingVariables when one is not there."""
 	from cdf_file import open_cdf
 	field = key[0]
 	if field == 'F':
@@ -1540,6 +1555,10 @@ def _check_cdf(cdf_path, key, probe):
 		names = (f'mms{probe}_edp_epoch_brst_l2', f'mms{probe}_edp_dce_gse_brst_l2',
 		         f'mms{probe}_edp_quality_brst_l2')
 	with open_cdf(cdf_path) as cdf:
+		present = cdf.keys()
+		missing = [name for name in names if name not in present]
+		if missing:
+			raise MissingVariables(cdf_path, missing, present)
 		n_records = len(cdf[names[0]])
 		for name in names:
 			var = cdf.raw_var(name)
@@ -1557,8 +1576,7 @@ _CHECKED_CDFS = set()
 def check_cdfs(jobs, corrupted_log=None, pickle_root=None):
 	"""Check every (cdf_path, key, probe) job's CDF can be read, deleting and
 	logging any that cannot with the same messages and corrupted_log line as
-	ensure_data_pickle, so download.py's re-download loop finds them. Returns the
-	paths in job order, None where a file was bad.
+	ensure_data_pickle. Returns the paths in job order, None where a file was bad.
 
 	Reading the first and last record of each variable _cdf_to_df needs catches
 	the bad files downloads leave (an HTML error page saved as .cdf, a truncated
@@ -1568,11 +1586,11 @@ def check_cdfs(jobs, corrupted_log=None, pickle_root=None):
 	asked before the file is opened, because most of an open's cost is the CDF
 	library validating the file.
 
-	A file that fails is deleted and logged (that is how the re-download loop
+	A file that fails is deleted and logged (that is how the acquisition phase
 	refetches it), and the failure is first counted in the database, keyed on
 	the name so the count survives the deletion. Once a name has failed
-	GIVE_UP_AFTER times, download.py stops refetching it and the name goes into
-	the interval manifest's corrupted section instead.
+	GIVE_UP_AFTER times, the acquisition phase stops refetching it and the name
+	goes into the interval manifest's corrupted section instead.
 
 	No corrupt file outlives its detection. Bytes already recorded bad, still
 	here only because the last delete failed (a locked file), are deleted now
@@ -1607,7 +1625,7 @@ def check_cdfs(jobs, corrupted_log=None, pickle_root=None):
 			continue
 		try:
 			_check_cdf(cdf_path, key, probe)
-		except Exception as e:
+		except Exception as exc:
 			import acquisition       # here, not at the top: acquisition imports this module
 			if acquisition._is_rate_limit_page(acquisition._head(cdf_path)):
 				# Not a download that came down wrong: the SDC refused (429) and its
@@ -1620,7 +1638,10 @@ def check_cdfs(jobs, corrupted_log=None, pickle_root=None):
 			n_failures = cdf_validation.record_failure(cdf_path, key, pickle_root=pickle_root)
 			attempt = (f'attempt {n_failures}/{cdf_validation.GIVE_UP_AFTER}' if n_failures
 			           else 'attempt uncounted')
-			_delete_bad_cdf(cdf_path, f'{attempt}, {type(e).__name__}: {e}', corrupted_log)
+			if isinstance(exc, MissingVariables):
+				_reject_missing_variables(cdf_path, key, probe, exc, attempt, corrupted_log)
+			else:
+				_delete_bad_cdf(cdf_path, f'{attempt}, {type(exc).__name__}: {exc}', corrupted_log)
 			checked.append(None)
 			continue
 		if version is not None:
@@ -1633,11 +1654,33 @@ def check_cdfs(jobs, corrupted_log=None, pickle_root=None):
 	return checked
 
 
-def _delete_bad_cdf(cdf_path, why, corrupted_log=None):
-	"""Delete a CDF check_cdfs has rejected and, given a log, hand it to the
-	re-download loop, with the same messages and log line as ensure_data_pickle."""
+def _reject_missing_variables(cdf_path, key, probe, error, attempt, corrupted_log=None):
+	"""_delete_bad_cdf for a CDF that lacks a variable the app reads (MissingVariables): the window gets one short
+	line saying the file holds no MMS data the app can use, and the log file (app_log) the error itself, with what
+	the file holds. Deleted, counted and handed to the re-download loop like any rejected file; the error itself
+	goes to the log, not the window."""
+	import app_log
+	name = os.path.basename(cdf_path)
 	size = os.path.getsize(cdf_path) if os.path.exists(cdf_path) else 0
-	print(f'Bad CDF, deleting: {os.path.basename(cdf_path)} — {size} bytes, {why}')
+	logged = app_log.exception(error, f'Bad CDF, deleting: {name} ({attempt})', path=cdf_path, size=size,
+	                           missing=','.join(error.missing))
+	if key[0] == 'E' and f'mms{probe}_edp_dce_dsl2d_brst_l2' in error.present:
+		why = f'this MMS{probe} E file holds only the 2-D spin-plane field; the app needs 3-D E'
+	else:
+		why = 'the file lacks a variable the app reads'
+	print(f'{name}: no MMS data usable here ({why}). Deleted ({attempt})'
+	      + (f'; details in {logged}' if logged else ''))
+	_delete_bad_cdf(cdf_path, attempt, corrupted_log, announce=False)
+
+
+def _delete_bad_cdf(cdf_path, why, corrupted_log=None, announce=True):
+	"""Delete a CDF check_cdfs has rejected and, given a log, hand it to the
+	re-download loop, with the same messages and log line as ensure_data_pickle.
+	announce=False leaves out the 'Bad CDF, deleting' line, for a caller that has
+	said why in its own words."""
+	size = os.path.getsize(cdf_path) if os.path.exists(cdf_path) else 0
+	if announce:
+		print(f'Bad CDF, deleting: {os.path.basename(cdf_path)} — {size} bytes, {why}')
 	try:
 		os.remove(cdf_path)
 	except PermissionError:
@@ -1662,15 +1705,14 @@ def cdf_check(key, probe, pickle_root=None, corrupted_log=None):
 	def check(paths):
 		# A path missing from disk was already rejected (and counted) or has
 		# gone; either way there is nothing to validate, and check_cdfs would
-		# count it again. download.py's retry rounds call check_cdfs directly,
-		# where a refetch that never arrived should count. An archived CDF gone
-		# from disk can still be read (preproc_archive).
-		paths = [p for p in paths if os.path.exists(p) or _archived_only(p, key)]
+		# count it again. An archived CDF gone from disk can still be read
+		# (preproc_archive).
+		paths = [path for path in paths if os.path.exists(path) or _archived_only(path, key)]
 		if not paths:
 			return []
-		results = check_cdfs([(p, key, probe) for p in paths], corrupted_log=corrupted_log,
+		results = check_cdfs([(path, key, probe) for path in paths], corrupted_log=corrupted_log,
 		                     pickle_root=pickle_root)
-		return [p for p in results if p is not None]
+		return [path for path in results if path is not None]
 	return check
 
 
@@ -1684,7 +1726,7 @@ def cdf_check(key, probe, pickle_root=None, corrupted_log=None):
 # Within one request the pickles are how the worker pool hands spectra to the export and image steps, so they are
 # kept until the request ends; a second request computes its FFTs again.
 FFT_SCRATCH_DIR = 'fft_scratch'
-FFT_SCRATCH_ENV = 'PLASMACOOP_FFT_SCRATCH_TAG'
+FFT_SCRATCH_ENV = 'FFTCALCULATOR_FFT_SCRATCH_TAG'
 _fft_scratch_lock = threading.Lock()
 _fft_tag_lock = threading.Lock()   # its own lock: fft_scratch_dir asks for the tag while holding _fft_scratch_lock
 _fft_scratch_tag = None
@@ -2094,7 +2136,7 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 		signal = window_signal - np.mean(window_signal)
 
 		hann = np.hanning(n_samples)
-		u = np.mean(hann**2)  # mean square of the Hann window, its power loss
+		hann_mean_square = np.mean(hann**2)  # mean square of the Hann window, its power loss
 
 		signal_fft      = np.fft.rfft(signal * hann)
 		signal_fft_freq = np.fft.rfftfreq(n_samples, d=1/fs)
@@ -2103,7 +2145,7 @@ def _compute_file_ffts(curr_path, next_path, key, inst, mode, fs, pad, n_expecte
 		# One-sided PSD with the Hann window's power loss divided out. With the
 		# doubling below, Parseval holds exactly:
 		#   sum(signal_psd) * fs / n_samples == mean((signal * hann)**2) / u
-		signal_psd     = (np.abs(signal_fft)**2) / (fs * u * n_samples)
+		signal_psd     = (np.abs(signal_fft)**2) / (fs * hann_mean_square * n_samples)
 		# One-sided correction: double each bin that has a negative-frequency
 		# twin. DC never does, and neither does the Nyquist bin (n/2) of an
 		# even-length window. Odd n has no Nyquist bin.
@@ -2148,7 +2190,7 @@ def _compute_and_save_fft(file_args, key, inst, mode, fs, pad, n_expected, Df, s
 	callers read it and skip empty DataFrames themselves (e.g. gen_fft's
 	`if file_fdf.empty: continue`).
 	"""
-	curr_path, next_path, file_time, next_file_time, fft_pkl = file_args[:5]
+	curr_path, next_path, file_time, next_file_time, fft_path = file_args[:5]
 	# A 5-element file_args (no prev) still works and gets no backward borrow.
 	# See pair_with_next_cdf for the full shape.
 	prev_path, prev_file_time = file_args[5:7] if len(file_args) >= 7 else (None, None)
@@ -2157,23 +2199,23 @@ def _compute_and_save_fft(file_args, key, inst, mode, fs, pad, n_expected, Df, s
 	# next one (whose leading samples fill this file's trailing windows) and the
 	# previous one (whose trailing samples fill its leading windows). So a
 	# neighbour that arrives or changes makes this file's FFTs stale.
-	_invalidate_if_stale(fft_pkl, FFT_PICKLE_VERSION[inst],
+	_invalidate_if_stale(fft_path, FFT_PICKLE_VERSION[inst],
 	                     source_paths=tuple(
-	                         q for q in (curr_path, next_path, prev_path) if q))
+	                         source_path for source_path in (curr_path, next_path, prev_path) if source_path))
 
-	if os.path.exists(fft_pkl):
-		return fft_pkl
+	if os.path.exists(fft_path):
+		return fft_path
 	file_fdf = _compute_file_ffts(
 		curr_path, next_path, key, inst, mode, fs,
 		pad, n_expected, Df, file_time, next_file_time, step,
 		prev_path=prev_path, prev_file_time=prev_file_time
 	)
-	os.makedirs(os.path.dirname(fft_pkl), exist_ok=True)
-	file_fdf.to_pickle(fft_pkl)
-	_write_version(fft_pkl, FFT_PICKLE_VERSION[inst])
+	os.makedirs(os.path.dirname(fft_path), exist_ok=True)
+	file_fdf.to_pickle(fft_path)
+	_write_version(fft_path, FFT_PICKLE_VERSION[inst])
 	if not file_fdf.empty:
-		print(f'Saved FFT pickle: {fft_pkl}')
-	return fft_pkl
+		print(f'Saved FFT pickle: {fft_path}')
+	return fft_path
 
 
 def get_or_compute_fft(file_args, key, inst, mode, fs, pad, n_expected, Df, step=0.05):
@@ -2186,29 +2228,29 @@ def get_or_compute_fft(file_args, key, inst, mode, fs, pad, n_expected, Df, step
 	is returned directly; the pickle is still written for later calls. A
 	pickle already on disk is read.
 	"""
-	curr_path, next_path, file_time, next_file_time, fft_pkl = file_args[:5]
+	curr_path, next_path, file_time, next_file_time, fft_path = file_args[:5]
 	# A 5-element file_args (no prev) still works and gets no backward borrow.
 	# See pair_with_next_cdf for the full shape.
 	prev_path, prev_file_time = file_args[5:7] if len(file_args) >= 7 else (None, None)
 
 	# All three CDFs this FFT reads are its sources (see _compute_and_save_fft).
-	_invalidate_if_stale(fft_pkl, FFT_PICKLE_VERSION[inst],
+	_invalidate_if_stale(fft_path, FFT_PICKLE_VERSION[inst],
 	                     source_paths=tuple(
-	                         q for q in (curr_path, next_path, prev_path) if q))
+	                         source_path for source_path in (curr_path, next_path, prev_path) if source_path))
 
-	if os.path.exists(fft_pkl):
-		return pd.read_pickle(fft_pkl)
+	if os.path.exists(fft_path):
+		return pd.read_pickle(fft_path)
 
 	file_fdf = _compute_file_ffts(
 		curr_path, next_path, key, inst, mode, fs,
 		pad, n_expected, Df, file_time, next_file_time, step,
 		prev_path=prev_path, prev_file_time=prev_file_time
 	)
-	os.makedirs(os.path.dirname(fft_pkl), exist_ok=True)
-	file_fdf.to_pickle(fft_pkl)
-	_write_version(fft_pkl, FFT_PICKLE_VERSION[inst])
+	os.makedirs(os.path.dirname(fft_path), exist_ok=True)
+	file_fdf.to_pickle(fft_path)
+	_write_version(fft_path, FFT_PICKLE_VERSION[inst])
 	if not file_fdf.empty:
-		print(f'Saved FFT pickle: {fft_pkl}')
+		print(f'Saved FFT pickle: {fft_path}')
 	return file_fdf
 
 
@@ -2225,11 +2267,11 @@ def slice_cdf_files(cdf_files, start, end):
 	no rescan, no CDF opens. Manifest writing still clips to the exact window,
 	but slicing first avoids opening and checking files far outside it that
 	belonged to a wider prewarmed request."""
-	timed = sorted((_parse_cdf_time(p), p) for p in cdf_files)
+	timed = sorted((_parse_cdf_time(path), path) for path in cdf_files)
 	anchor = _anchor_index(timed, start)
 	if anchor is None:
-		return [p for _, p in timed]
-	return [p for ftime, p in timed[anchor:] if ftime <= end]
+		return [path for _, path in timed]
+	return [path for ftime, path in timed[anchor:] if ftime <= end]
 
 
 def _ensure_data_pickle_job(job, pickle_root, corrupted_log, lock):
@@ -2247,8 +2289,8 @@ def ensure_data_pickles(jobs, pickle_root, corrupted_log=None, max_workers=MAX_P
 	CDF was corrupt)."""
 	with Manager() as manager:
 		lock = manager.Lock()
-		fn = partial(_ensure_data_pickle_job, pickle_root=pickle_root, corrupted_log=corrupted_log, lock=lock)
-		return _pool_map(fn, jobs, max_workers, 'CDF -> data pickle conversion')
+		ensure_one = partial(_ensure_data_pickle_job, pickle_root=pickle_root, corrupted_log=corrupted_log, lock=lock)
+		return _pool_map(ensure_one, jobs, max_workers, 'CDF -> data pickle conversion')
 
 
 def _compute_fft_job(job):
@@ -2320,25 +2362,25 @@ def _cluster_good_segments(segs, tol):
 	current end; a gap larger than `tol` starts a new cluster. There is NO
 	reference probe -- the cluster is defined purely by which spans touch.
 
-	Returns a list of (x0, x1, needs):
-	  x0    -- earliest good start in the cluster (the image's t=0 origin)
-	  x1    -- latest good end in the cluster
-	  needs -- set of (file_time, probe) whose FFT DataFrame the cluster's
-	           image is drawn from (a file split into two qf runs by a bad
-	           stretch wider than `tol` appears in two adjacent clusters)."""
+	Returns a list of (cluster_start, cluster_end, needs):
+	  cluster_start -- earliest good start in the cluster (the image's t=0 origin)
+	  cluster_end   -- latest good end in the cluster
+	  needs         -- set of (file_time, probe) whose FFT DataFrame the cluster's
+	                   image is drawn from (a file split into two qf runs by a bad
+	                   stretch wider than `tol` appears in two adjacent clusters)."""
 	clusters = []
-	x0 = x1 = None
+	cluster_start = cluster_end = None
 	needs = set()
 	for seg_start, seg_end, file_time, probe in sorted(segs, key=lambda s: s[0]):
-		if x1 is not None and seg_start <= x1 + tol:
-			x1 = max(x1, seg_end)
+		if cluster_end is not None and seg_start <= cluster_end + tol:
+			cluster_end = max(cluster_end, seg_end)
 			needs.add((file_time, probe))
 		else:
-			if x1 is not None:
-				clusters.append((x0, x1, needs))
-			x0, x1, needs = seg_start, seg_end, {(file_time, probe)}
-	if x1 is not None:
-		clusters.append((x0, x1, needs))
+			if cluster_end is not None:
+				clusters.append((cluster_start, cluster_end, needs))
+			cluster_start, cluster_end, needs = seg_start, seg_end, {(file_time, probe)}
+	if cluster_end is not None:
+		clusters.append((cluster_start, cluster_end, needs))
 	return clusters
 
 
@@ -2416,11 +2458,12 @@ def _plan_fft_jobs(data_dir, pickle_root, specs, step=0.05, max_workers=MAX_POOL
 		for (file_time, file_path, prev_file_time, prev_path,
 		     next_file_time, next_path) in pair_with_next_cdf(
 				data_files, data_dir, inst, mode, probe, check=check):
-			fft_pkl = _fft_pickle_path(pickle_root, inst, mode, pad, file_time, probe=probe, step=step)
-			file_args = (file_path, next_path, file_time, next_file_time, fft_pkl,
+			fft_path = _fft_pickle_path(pickle_root, inst, mode, pad, file_time, probe=probe, step=step)
+			file_args = (file_path, next_path, file_time, next_file_time, fft_path,
 			             prev_path, prev_file_time)
-			fft_jobs.setdefault(fft_pkl, (file_args, key, inst, mode, fs, pad, n_expected, Df, step, stream_by_time[file_time]))
-			fft_owner.setdefault(fft_pkl, (key, probe))
+			fft_jobs.setdefault(fft_path, (file_args, key, inst, mode, fs, pad, n_expected, Df, step,
+			                               stream_by_time[file_time]))
+			fft_owner.setdefault(fft_path, (key, probe))
 
 		manifest_specs.append((key, inst, mode, probe, pad, fs, window_files))
 
@@ -2511,8 +2554,8 @@ def stream_good_chunk_ffts(data_dir, pickle_root, key, probes, pad, start, end,
 	# surfaced never reached fft_jobs (find_local_cdfs dropped it), so this is
 	# the file set the good segments are filtered against.
 	job_by_file_probe = {}
-	for fft_pkl, job in fft_jobs.items():
-		job_by_file_probe[(job[0][2], fft_owner[fft_pkl][1])] = job
+	for fft_path, job in fft_jobs.items():
+		job_by_file_probe[(job[0][2], fft_owner[fft_path][1])] = job
 
 	# Good-chunk boundaries from the quality flag, joined to the jobs by
 	# file_time (the CDF's filename stamp). window_files (the discovered CDF
@@ -2562,8 +2605,9 @@ def stream_good_chunk_ffts(data_dir, pickle_root, key, probes, pad, start, end,
 		from spectro.data_intervals import drop_short_runs
 	except ImportError:
 		from src.spectro.data_intervals import drop_short_runs
-	all_segs = [seg for probe in sorted({s[3] for s in all_segs})
-	            for seg in drop_short_runs(sorted((s for s in all_segs if s[3] == probe), key=lambda s: s[0]),
+	all_segs = [seg for probe in sorted({segment[3] for segment in all_segs})
+	            for seg in drop_short_runs(sorted((segment for segment in all_segs if segment[3] == probe),
+	                                              key=lambda segment: segment[0]),
 	                                       **good_run_rule(field_burst(key)[2]))]
 	# Per-probe view for the caller's manifest. The clusters built below span
 	# probes (a drawn chunk is one PNG with the probes stacked as rows), so their
@@ -2611,13 +2655,13 @@ def stream_good_chunk_ffts(data_dir, pickle_root, key, probes, pad, start, end,
 			remaining[cluster_index] -= 1
 			if remaining[cluster_index] > 0:
 				continue
-			x0, x1, needs = clusters[cluster_index]
+			cluster_start, cluster_end, needs = clusters[cluster_index]
 			probe_paths = {}
 			# sorted so each probe's paths come out in file-time order, which
 			# is the order the consumer folds them into its grid.
 			for file_probe in sorted(needs):
 				probe_paths.setdefault(file_probe[1], []).append(fft_path_by_file_probe[file_probe])
-			yield x0, x1, probe_paths, len(needs)
+			yield cluster_start, cluster_end, probe_paths, len(needs)
 
 
 def prewarm(data_dir, pickle_root, specs, corrupted_log=None, manifest_dir=None,
@@ -2687,8 +2731,8 @@ def prewarm(data_dir, pickle_root, specs, corrupted_log=None, manifest_dir=None,
 	if fft_jobs:
 		results = compute_ffts(list(fft_jobs.values()), max_workers=max_workers)
 		rows_by_owner = {}   # (key, probe) -> [(file_time, df), ...]
-		for fft_pkl, (file_time, df) in zip(fft_jobs.keys(), results):
-			rows_by_owner.setdefault(fft_owner[fft_pkl], []).append((file_time, df))
+		for fft_path, (file_time, df) in zip(fft_jobs.keys(), results):
+			rows_by_owner.setdefault(fft_owner[fft_path], []).append((file_time, df))
 		for owner, rows in rows_by_owner.items():
 			rows.sort(key=lambda r: r[0])
 			frames = [df for _, df in rows if df is not None and not df.empty]
@@ -2732,8 +2776,8 @@ def prewarm(data_dir, pickle_root, specs, corrupted_log=None, manifest_dir=None,
 		verified_cdfs = {}
 		if trust_good_pickles:
 			verified_cdfs = {
-				(job[0][2], fft_owner[fft_pkl][1], fft_owner[fft_pkl][0][0]): job[0][0]
-				for fft_pkl, job in fft_jobs.items()
+				(job[0][2], fft_owner[fft_path][1], fft_owner[fft_path][0][0]): job[0][0]
+				for fft_path, job in fft_jobs.items()
 			}
 
 		def _pickle_segments(cdf_path, _probe, _fs, _field):
@@ -2944,9 +2988,9 @@ def collect_fft_data(data_dir, pickle_root, key, pad, st, ts, lpf_lim=1000, corr
 	for (file_time, curr_path, prev_file_time, prev_path,
 	     next_file_time, next_path) in pair_with_next_cdf(
 			data_files, data_dir, inst, mode, probe, check=check):
-		fft_pkl = _fft_pickle_path(pickle_root, inst, mode, pad, file_time, probe=probe, step=step)
+		fft_path = _fft_pickle_path(pickle_root, inst, mode, pad, file_time, probe=probe, step=step)
 		fdf = get_or_compute_fft(
-			(curr_path, next_path, file_time, next_file_time, fft_pkl,
+			(curr_path, next_path, file_time, next_file_time, fft_path,
 			 prev_path, prev_file_time),
 			key=key, inst=inst, mode=mode, fs=fs, pad=pad,
 			n_expected=n_expected, Df=Df, step=step,
@@ -3066,11 +3110,11 @@ def gen_fft(data_dir, pickle_root, key, pad, st, ts, lpf_lim=1000, corrupted_log
 	                 pad=pad, n_expected=n_expected, Df=Df, step=step)
 
 	with ProcessPoolExecutor(max_workers=MAX_POOL_WORKERS) as pool:
-		for fft_pkl in pool.map(worker, file_args):
-			if not fft_pkl:
+		for fft_path in pool.map(worker, file_args):
+			if not fft_path:
 				continue
 
-			file_fdf = pd.read_pickle(fft_pkl)
+			file_fdf = pd.read_pickle(fft_path)
 			# The pickle spans DC to Nyquist; the frequency ceiling is applied on read.
 			file_fdf = file_fdf[
 				(file_fdf['time'] >= np.datetime64(st, 'ns')) &

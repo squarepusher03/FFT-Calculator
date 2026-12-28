@@ -26,7 +26,7 @@ DRIVER = os.path.join(conftest.HERE, 'drive_window.py')
 def _drive(scenario, tmp_path, day=None, folder='', timeout=600, workers=2):
 	result = str(tmp_path / 'driver-result.json')
 	tag = uuid.uuid4().hex
-	env = {**os.environ, 'PLASMACOOP_TEST_TAG': tag, 'PLASMA_MAX_WORKERS': str(workers)}
+	env = {**os.environ, 'FFTCALCULATOR_TEST_TAG': tag, 'PLASMA_MAX_WORKERS': str(workers)}
 	args = [sys.executable, DRIVER, scenario, result] + ([f'{day:%Y-%m-%d}', folder] if day else [])
 	since = procs.now()
 	proc = subprocess.Popen(args, cwd=conftest.ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

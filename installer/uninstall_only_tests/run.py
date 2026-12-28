@@ -1,4 +1,4 @@
-"""UNINSTALLER ONLY: tests the unins000.exe that PlasmaCoop's Setup installs, in a vmlab Windows VM, and nothing else.
+"""UNINSTALLER ONLY: tests the unins000.exe that FFTCalculator's Setup installs, in a vmlab Windows VM, and nothing else.
 
   installer/uninstall_only_tests/run                      every case (about 40 minutes)
   installer/uninstall_only_tests/run --cases quick        a default uninstall, every refusal, every reason to keep the database (about 12)
@@ -27,7 +27,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO, 'vm'))
 import vmlab  # noqa: E402
 
-# The installer suite's host side has the VM check and the hash already; nothing else of it is used.
+# The installer suite's host side has the VM check, the hash and the older Setup's path already; nothing else of it
+# is used.
 sys.dont_write_bytecode = True       # leave no __pycache__ in that suite's folder
 _spec = importlib.util.spec_from_file_location('setup_only_run', os.path.join(os.path.dirname(HERE), 'setup_only_tests', 'run.py'))
 setup_only = importlib.util.module_from_spec(_spec)
@@ -39,19 +40,22 @@ FOLDER = 'uninstall-only'            # C:\vmlab-io\uninstall-only in the VM
 CASE_LIMIT = 3600                    # seconds; a case takes minutes, so one that takes this long is stuck
 
 
-def prepare(lab, setup):
-	"""The folder that goes into the VM: the Setups, the script, and what it needs to know about them."""
+def prepare(lab, setup, cases):
+	"""The folder that goes into the VM: the Setups, the script, and what it needs to know about them. The older Setup
+	goes in only when `upgrade` runs, since no other case uses it."""
 	build = os.path.join(vmlab.settings_paths()[1], 'installer_build')
 	with open(os.path.join(build, 'build_report.json'), encoding='utf-8') as fh:
 		rep = json.load(fh)
 	setup = os.path.abspath(setup or rep['setup']['path'])
 	digest = setup_only.sha(setup)
 	newest = digest == rep['setup']['sha256']
+	older = setup_only.older_setup(rep) if 'upgrade' in cases else None
 	out = os.path.join(lab.cache, FOLDER)
 	shutil.rmtree(out, ignore_errors=True)
 	os.makedirs(out)
 	shutil.copyfile(setup, os.path.join(out, 'setup.exe'))
-	shutil.copyfile(os.path.join(os.path.dirname(rep['setup']['path']), f'PlasmaCoop-Setup-{setup_only.OLDER}.exe'), os.path.join(out, 'older.exe'))
+	if older:
+		shutil.copyfile(older, os.path.join(out, 'older.exe'))
 	with open(os.path.join(HERE, 'guest_cases.ps1'), encoding='utf-8-sig') as fh:
 		script = fh.read()
 	with open(os.path.join(out, 'guest_cases.ps1'), 'w', encoding='utf-8-sig', newline='\r\n') as fh:   # PowerShell 5 needs the BOM
@@ -112,7 +116,7 @@ def main(argv=None):
 	run = os.path.join(lab.runs, 'uninstall-only-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
 	os.makedirs(run)
 	vmlab.say(f'Uninstaller-only tests: {", ".join(cases)}. Results: {run}')
-	folder, facts = prepare(lab, a.setup)
+	folder, facts = prepare(lab, a.setup, cases)
 	vmlab.say(f'The uninstaller of {facts["setup"]}. Bringing the VM up clean...')
 	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
 	try:

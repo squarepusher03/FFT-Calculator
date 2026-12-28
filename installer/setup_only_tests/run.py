@@ -1,4 +1,4 @@
-"""INSTALLER ONLY: tests PlasmaCoop-Setup-<version>.exe in a vmlab Windows VM, and nothing else.
+"""INSTALLER ONLY: tests FFTCalculator-Setup-<version>.exe in a vmlab Windows VM, and nothing else.
 
   installer/setup_only_tests/run                      every case (about 45 minutes)
   installer/setup_only_tests/run --cases quick        the Setup file, every refusal, one default install (about 15)
@@ -62,8 +62,18 @@ def preflight(name):
 	vmlab._require_vm(name)
 
 
-def prepare(lab, setup):
-	"""The folder that goes into the VM: the Setups, the script, and what the build says Setup should install."""
+def older_setup(rep):
+	"""The Setup `upgrade` starts from: FFTCalculator-Setup-<OLDER>.exe beside the newest build."""
+	older = os.path.join(os.path.dirname(rep['setup']['path']), f'FFTCalculator-Setup-{OLDER}.exe')
+	if not os.path.exists(older):
+		raise vmlab.Fail(f'upgrade starts from {older}, which is not there. Set OLDER to the version of an older '
+		                 'FFTCalculator Setup in that folder, or leave upgrade out')
+	return older
+
+
+def prepare(lab, setup, cases):
+	"""The folder that goes into the VM: the Setups, the script, and what the build says Setup should install. The
+	older Setup goes in only when `upgrade` runs, since no other case uses it."""
 	build = os.path.join(vmlab.settings_paths()[1], 'installer_build')
 	with open(os.path.join(build, 'build_report.json'), encoding='utf-8') as fh:
 		rep = json.load(fh)
@@ -71,12 +81,13 @@ def prepare(lab, setup):
 	digest = sha(setup)
 	if digest != rep['setup']['sha256']:
 		raise vmlab.Fail(f'{setup} is not the Setup built from {build}\\stage, so its files cannot be checked against it')
-	older = os.path.join(os.path.dirname(rep['setup']['path']), f'PlasmaCoop-Setup-{OLDER}.exe')
+	older = older_setup(rep) if 'upgrade' in cases else None
 	out = os.path.join(lab.cache, FOLDER)
 	shutil.rmtree(out, ignore_errors=True)
 	os.makedirs(out)
 	shutil.copyfile(setup, os.path.join(out, 'setup.exe'))
-	shutil.copyfile(older, os.path.join(out, 'older.exe'))
+	if older:
+		shutil.copyfile(older, os.path.join(out, 'older.exe'))
 	with open(os.path.join(HERE, 'guest_cases.ps1'), encoding='utf-8-sig') as fh:
 		script = fh.read()
 	with open(os.path.join(out, 'guest_cases.ps1'), 'w', encoding='utf-8-sig', newline='\r\n') as fh:   # PowerShell 5 needs the BOM
@@ -111,7 +122,7 @@ def report(run, facts, cases):
 			start = r
 		ended |= 'end' in r
 	bad = [r for r in rows if not r['ok']]
-	out = [f'# Installer-only tests: PlasmaCoop-Setup-{facts["version"]}.exe', '',
+	out = [f'# Installer-only tests: FFTCalculator-Setup-{facts["version"]}.exe', '',
 	       f'{len(rows) - len(bad)} of {len(rows)} checks passed; {len(bad)} failed.' + ('' if ended else ' **The run stopped before its end.**'),
 	       '', f'{start.get("os")}, time zone {start.get("zone")}, user {start.get("user")}, started {start.get("start")}. SHA-256 {facts["sha256"]}.', '']
 	if bad:
@@ -140,7 +151,7 @@ def main(argv=None):
 	run = os.path.join(lab.runs, 'setup-only-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
 	os.makedirs(run)
 	vmlab.say(f'Installer-only tests: {", ".join(cases)}. Results: {run}')
-	folder, facts, n = prepare(lab, a.setup)
+	folder, facts, n = prepare(lab, a.setup, cases)
 	vmlab.say(f'Setup {facts["version"]}, {n} files expected. Bringing the VM up clean...')
 	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
 	try:

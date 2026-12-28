@@ -80,8 +80,8 @@ def log_edges(pad, lpf_hz, num_bins):
 	each step dividing the grid index by lpf_hz ** (1 / num_bins)."""
 	df = 1.0 / (2 * pad)
 	grid = sorted({int(round(k * df)) for k in range(int(lpf_hz / df) + 1)})
-	grid = [f for f in grid if 0 <= f <= lpf_hz]
-	grid = sorted({1 if f == 0 else f for f in grid})
+	grid = [freq for freq in grid if 0 <= freq <= lpf_hz]
+	grid = sorted({1 if freq == 0 else freq for freq in grid})
 	factor = lpf_hz ** (1.0 / num_bins)
 	index, edges = len(grid) - 1, []
 	while grid[index] >= df and index > 0:
@@ -100,8 +100,8 @@ def readme_edges(path):
 
 def label_of(start, seconds):
 	"""The CSV row label of start + seconds: the time cut (not rounded) to the hundredth of a second."""
-	t = start + timedelta(seconds=float(seconds))
-	return f'{t:%Y-%m-%d %H:%M:%S}.{t.microsecond // 10_000:02d}'
+	label_time = start + timedelta(seconds=float(seconds))
+	return f'{label_time:%Y-%m-%d %H:%M:%S}.{label_time.microsecond // 10_000:02d}'
 
 
 def ns_of(dt):
@@ -187,7 +187,8 @@ def read_cdf(path, names):
 		records = {}
 		for name in names:
 			var_info = cdf.varinq(name)
-			n_records, dims = int(var_info.Last_Rec) + 1, tuple(int(d) for d in (var_info.Dim_Sizes or ()))
+			n_records, dims = (int(var_info.Last_Rec) + 1,
+			                   tuple(int(dim_size) for dim_size in (var_info.Dim_Sizes or ())))
 			values = np.asarray(cdf.varget(name)) if n_records else np.empty((0,) + dims)
 			records[name] = values.reshape((n_records,) + dims)          # one record keeps its record axis too
 		return records
@@ -210,8 +211,8 @@ def utc_ns(raw, rng):
 	if raw.size == 0:
 		return raw
 	ends_ns = _cdflib_utc_ns(raw[[0, -1]])
-	offset_first_ns, offset_last_ns = (int(round((int(e) - int(r)) / 1e6)) * 1_000_000
-	                                   for e, r in zip(ends_ns, raw[[0, -1]]))
+	offset_first_ns, offset_last_ns = (int(round((int(end_utc_ns) - int(end_tt2000)) / 1e6)) * 1_000_000
+	                                   for end_utc_ns, end_tt2000 in zip(ends_ns, raw[[0, -1]]))
 	if offset_first_ns != offset_last_ns:
 		raise Unverifiable('a leap second inside the file')
 	utc = ((raw + offset_first_ns + 500) // 1000) * 1000
@@ -304,11 +305,11 @@ def structure(ev, path, edges, step):
 			continue
 		last_cell = cell
 		try:
-			values = [float(v) for v in row[1:]]
+			values = [float(value) for value in row[1:]]
 		except ValueError:
 			problems.append(f'row {row[0]} has a blank or non-number cell')
 			continue
-		if not all(math.isfinite(v) and v > 0 for v in values):
+		if not all(math.isfinite(value) and value > 0 for value in values):
 			problems.append(f'row {row[0]} has a cell that is not a positive finite number')
 			continue
 		cells[cell] = values
@@ -317,7 +318,7 @@ def structure(ev, path, edges, step):
 		for name, want in (('max_power', table.max(axis=0)), ('min_power', table.min(axis=0))):
 			got = next(row for row in rows[-2:] if row[0] == name)
 			try:
-				got = np.array([float(v) for v in got[1:]])
+				got = np.array([float(value) for value in got[1:]])
 			except ValueError:
 				problems.append(f'{name} row has a blank or non-number cell')
 				continue
@@ -365,11 +366,11 @@ def recompute(ev, cells, files, edges, lpf_hz, pad, step, fs, rnd, out, earlier_
 		if next_file is not None:
 			grid_end_ns = min(next_file.stamp_ns, grid_end_ns)
 		# the grid indices of the centres inside the event (-(-a // b) is a / b rounded up)
-		j0 = max(0, -(-(start_ns - grid_start_ns) // step_ns))
-		j1 = (min(grid_end_ns, end_ns + 1) - grid_start_ns + step_ns - 1) // step_ns
-		if j1 <= j0:
+		first_cell = max(0, -(-(start_ns - grid_start_ns) // step_ns))
+		end_cell = (min(grid_end_ns, end_ns + 1) - grid_start_ns + step_ns - 1) // step_ns
+		if end_cell <= first_cell:
 			continue
-		centres_ns = grid_start_ns + np.arange(j0, j1, dtype=np.int64) * step_ns
+		centres_ns = grid_start_ns + np.arange(first_cell, end_cell, dtype=np.int64) * step_ns
 		centres_ns = centres_ns[(centres_ns >= start_ns) & (centres_ns <= end_ns) & (centres_ns < grid_end_ns)]
 		if centres_ns.size == 0:
 			continue
@@ -477,7 +478,7 @@ def edges_check(ev, files, rng_start, rng_end, fs, out):
 	within EVENT_GAP_S outside it. A clipped edge must sit on the request's edge (rng_start, rng_end)."""
 	start_ns, end_ns = ns_of(ev['start']), ns_of(ev['end'])
 	gap_ns = int(EVENT_GAP_S * 1e9) - 1_000_000           # the gap less 1 ms of slack
-	times_ns = (np.concatenate([f.t for f in files.values() if f.t.size]) if files
+	times_ns = (np.concatenate([parsed_file.t for parsed_file in files.values() if parsed_file.t.size]) if files
 	            else np.array([], dtype=np.int64))
 	times_ns = counted_samples(times_ns, fs)
 	for which, at_ns, clipped, range_edge_ns in (('start', start_ns, ev['clipped_start'], ns_of(rng_start)),
@@ -522,7 +523,7 @@ def write_verifier_csv(path, ev, collect, n_chan, step):
 		for cell in sorted(collect['exists']):
 			means = collect['values'].get(cell)
 			writer.writerow([label_of(ev['start'], cell * dt)]
-			                + ([f'{v:.9e}' for v in means] if means is not None else [''] * n_chan))
+			                + ([f'{mean:.9e}' for mean in means] if means is not None else [''] * n_chan))
 	with open(path + '.json', 'w') as fh:
 		json.dump({'unknown': sorted(int(cell) for cell in collect['unknown']), 'dt': dt, 'n_time': n_time}, fh)
 	return path
@@ -540,7 +541,7 @@ def read_verifier_csv(path, ev, step):
 		for row in reader:
 			label_t = datetime.strptime(row[0], '%Y-%m-%d %H:%M:%S.%f')
 			cell = int(round(((label_t - ev['start']).total_seconds() + 0.005) / dt))     # as in structure()
-			rows[cell] = [float(v) for v in row[1:]] if row[1] != '' else None
+			rows[cell] = [float(value) for value in row[1:]] if row[1] != '' else None
 	return rows, unknown
 
 
@@ -653,7 +654,7 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 		problems, cells = structure(ev, ev['csv'], edges, step)
 		report['csvs'] += 1
 		report['rows'] += len(cells)
-		report['failures'].extend(f'{tag(ev)}: {p}' for p in problems[:5])
+		report['failures'].extend(f'{tag(ev)}: {problem}' for problem in problems[:5])
 		entry = result(ev, rows=len(cells))
 		if problems:
 			entry['state'] = 'differs'
@@ -671,7 +672,7 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 			chosen.append(rnd.choice(group))
 		if written:
 			longest = max(written, key=lambda ev: (ev['end'] - ev['start'], ev['probe'], ev['field']))
-			if all(longest is not c for c in chosen):
+			if all(longest is not other for other in chosen):
 				chosen.append(longest)
 	for ev in chosen:
 		instrument, burst_mode, fs = bursts[ev['field']]
@@ -683,8 +684,8 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 		# or before its end + 4 s -- plus one more at each end, so each of those has its neighbours.
 		first = max([i for i, stamp in enumerate(stamps) if stamp <= reach_start_ns] or [0])
 		last = max([i for i, stamp in enumerate(stamps) if stamp <= reach_end_ns] or [first])
-		i0, i1 = max(first - 1, 0), min(last + 1, len(stamps) - 1)
-		selected = stamps[i0:i1 + 1]
+		first_index, last_index = max(first - 1, 0), min(last + 1, len(stamps) - 1)
+		selected = stamps[first_index:last_index + 1]
 		info = {'probe': ev['probe'], 'field': ev['field'], 'start': str(ev['start']), 'end': str(ev['end'])}
 		n_failures_before = len(report['failures'])
 		try:
@@ -700,15 +701,15 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 			report['failures'].append(f'{tag(ev)}: {exc}')
 			result(ev, state='differs')['issues'].append(str(exc))
 			continue
-		entry = result(ev, files=[os.path.basename(f.path) for f in files.values()],
-		               cdfs=[f.path for f in files.values()])
+		entry = result(ev, files=[os.path.basename(parsed_file.path) for parsed_file in files.values()],
+		               cdfs=[parsed_file.path for parsed_file in files.values()])
 		if work_dir is None:
 			n_rows, worst = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, report,
-			                          earlier_unloaded=i0 > 0, max_rows=max_rows)
+			                          earlier_unloaded=first_index > 0, max_rows=max_rows)
 		else:
 			collect = {'unknown': set(), 'exists': set(), 'values': {}}
 			n_rows, _w = recompute(ev, parsed[id(ev)], files, edges, lpf_hz, pad, step, fs, rnd, report,
-			                       earlier_unloaded=i0 > 0, collect=collect, max_rows=max_rows)
+			                       earlier_unloaded=first_index > 0, collect=collect, max_rows=max_rows)
 			verifier_csv_path = write_verifier_csv(os.path.join(work_dir, event_key(ev, top_dir), VERIFIER_CSV), ev,
 			                                       collect, len(edges), step)
 			comparison = compare_csvs(ev['csv'], verifier_csv_path, ev, edges, step)
@@ -723,12 +724,14 @@ def verify_day(day, events, top_dir, data_dir, lpf_hz, rng, pad=0.25, step=0.05,
 		edges_check(ev, files, *rng, fs, report)
 		new_failures = report['failures'][n_failures_before:]
 		# the event's new failures become its issues, without their tag; its row differences are in 'compare'
-		entry['issues'].extend(f[len(tag(ev)) + 2:] if f.startswith(tag(ev)) else f for f in new_failures
-		                       if 'row(s) differ' not in f)
+		entry['issues'].extend(failure[len(tag(ev)) + 2:] if failure.startswith(tag(ev)) else failure
+		                       for failure in new_failures
+		                       if 'row(s) differ' not in failure)
 		entry['state'] = 'differs' if new_failures or entry['issues'] else 'matches'
 		entry['rows_recomputed'] = n_rows
 		report['sampled'].append({**info, 'rows': len(parsed[id(ev)]), 'rows_recomputed': n_rows,
-		                          'max_rel_err': worst, 'files': [os.path.basename(f.path) for f in files.values()]})
+		                          'max_rel_err': worst,
+		                          'files': [os.path.basename(parsed_file.path) for parsed_file in files.values()]})
 	report['passed'] = not report['failures']
 	report['seconds'] = round(time.monotonic() - started, 2)
 	return report

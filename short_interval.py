@@ -184,8 +184,8 @@ class _FftGrid:
 		# The DC bin (0 Hz) is counted at 1 Hz, since log bins cannot hold 0.
 		fdf.loc[fdf['frequency'] == 0, 'frequency'] = 1
 
-		channel_map = {f: ShortIntervalPlotter._channelize(f, self.bins)
-		               for f in fdf['frequency'].unique()}
+		channel_map = {freq: ShortIntervalPlotter._channelize(freq, self.bins)
+		               for freq in fdf['frequency'].unique()}
 		channels = fdf['frequency'].map(channel_map).values.astype(int)
 
 		seconds = (fdf['time'].values.astype('datetime64[ns]').astype(np.int64)
@@ -216,8 +216,8 @@ class _FftGrid:
 		filled = self.p_cnt > 0
 		mean_g[filled] = self.p_sum[filled] / self.p_cnt[filled]
 		time_bins = np.arange(self.n_time + 1) * self.display_dt
-		ye = np.arange(self.n_chan + 1)
-		return (mean_g, time_bins, ye, self.bins, self.n_chan,
+		channel_edges = np.arange(self.n_chan + 1)
+		return (mean_g, time_bins, channel_edges, self.bins, self.n_chan,
 		        self.vmi, self.vma, self.display_dt)
 
 
@@ -258,8 +258,8 @@ class ShortIntervalPlotter:
 		self.data_dir    = data_dir
 		self.pickle_root = pickle_root
 		# None -> collect_fft_data/write_request_manifest write manifests under
-		# pickle_root. Pass data_paths.INTERVAL_MANIFEST (as main.py does) to keep
-		# them in their own folder, apart from the pickle cache.
+		# pickle_root. Pass data_paths.INTERVAL_MANIFEST to keep them in their own
+		# folder, apart from the pickle cache.
 		self.manifest_dir = manifest_dir
 
 	# ------------------------------------------------------------------
@@ -400,9 +400,9 @@ class ShortIntervalPlotter:
 						ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+				mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt_used = result
 				mappable = self._draw_onto(
-					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
+					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=channel_edges,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
 					key=key, pad=pad, start=start, display_dt=display_dt_used,
 					is_top_row=False,  # column header is the date (set below), not the window size
@@ -415,7 +415,7 @@ class ShortIntervalPlotter:
 					ax.set_title(f'{start:%Y-%m-%d %H:%M:%S}')
 
 				# Free the big binned array ref held locally (matplotlib keeps its own copy inside pcolormesh)
-				del mean_g, time_bins, ye, bins, result
+				del mean_g, time_bins, channel_edges, bins, result
 
 		fig.suptitle(
 			fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$   '
@@ -431,8 +431,8 @@ class ShortIntervalPlotter:
 			os.makedirs(save_dir, exist_ok=True)
 			# min/max over every interval's start AND end, so the filename covers
 			# the true span even when columns are not in chronological order.
-			span_start = min(iv[0] for iv in intervals)
-			span_end   = max(iv[1] for iv in intervals)
+			span_start = min(interval[0] for interval in intervals)
+			span_end   = max(interval[1] for interval in intervals)
 			fname = (
 				f'{key}_{span_start:%Y%m%d}_to_{span_end:%Y%m%d}'
 				f'_n{len(intervals)}.png'
@@ -572,8 +572,8 @@ class ShortIntervalPlotter:
 
 		empty_fft = pd.DataFrame(columns=['time', 'frequency', 'power'])
 
-		span_start = min(iv[0] for iv in intervals)
-		span_end   = max(iv[1] for iv in intervals)
+		span_start = min(span[0] for span in intervals)
+		span_end   = max(span[1] for span in intervals)
 
 		# export_csv_dir is this run's batch folder, made fresh by the caller
 		# (see plot_biggest_spikes.make_batch_run_dir). Each field gets its own
@@ -625,7 +625,7 @@ class ShortIntervalPlotter:
 			if result is None or batch_csv_dir is None:
 				return result
 
-			mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+			mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt_used = result
 			from fft_excel_export import split_rows_by_day, export_day_to_csv
 			# This request gets its own folder, and within it one file per
 			# calendar day -- the layout plot_good_chunks writes, so a 'full'
@@ -665,10 +665,10 @@ class ShortIntervalPlotter:
 					ax.set_ylabel(f'MMS{probe}')
 				return None
 
-			mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+			mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt_used = result
 			fce_curve = fce_by_col_probe.get((col, probe)) if fce_by_col_probe else None
 			mappable = self._draw_onto(
-				ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
+				ax=ax, mean_g=mean_g, time_bins=time_bins, ye=channel_edges,
 				bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
 				key=key, pad=pad, start=start, display_dt=display_dt_used,
 				is_top_row=False,
@@ -770,8 +770,8 @@ class ShortIntervalPlotter:
 
 			if save_dir is not None:
 				os.makedirs(save_dir, exist_ok=True)
-				span_start = min(iv[0] for _c, iv in drawable)
-				span_end   = max(iv[1] for _c, iv in drawable)
+				span_start = min(span[0] for _c, span in drawable)
+				span_end   = max(span[1] for _c, span in drawable)
 				fname = (
 					f'{key}_{span_start:%Y%m%d}_to_{span_end:%Y%m%d}'
 					f'_n{len(drawable)}.png'
@@ -983,7 +983,7 @@ class ShortIntervalPlotter:
 					ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+				mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt_used = result
 
 				# Buffer this probe's rows into their calendar days. has_data is
 				# 1 where a cell has data: with the default colour scale, vmi
@@ -1001,7 +1001,7 @@ class ShortIntervalPlotter:
 							newest_day = day
 
 				mappable = self._draw_onto(
-					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
+					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=channel_edges,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
 					key=key, pad=pad, start=chunk_start, display_dt=display_dt_used,
 					is_top_row=False,
@@ -1112,9 +1112,9 @@ class ShortIntervalPlotter:
 			return [value]
 
 		if pad is not None:
-			pads = [float(p) for p in _as_list(pad)]
+			pads = [float(pad_value) for pad_value in _as_list(pad)]
 		else:
-			pads = [1.0 / (2.0 * float(d)) for d in _as_list(df)]
+			pads = [1.0 / (2.0 * float(resolution)) for resolution in _as_list(df)]
 
 		n_cols = len(pads)
 
@@ -1177,9 +1177,9 @@ class ShortIntervalPlotter:
 						ax.set_ylabel(f'MMS{probe}')
 					continue
 
-				mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt_used = result
+				mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt_used = result
 				mappable = self._draw_onto(
-					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=ye,
+					ax=ax, mean_g=mean_g, time_bins=time_bins, ye=channel_edges,
 					bins=bins, n_chan=n_chan, vmi=vmi, vma=vma,
 					key=key, pad=col_pad, start=start, display_dt=display_dt_used,
 					is_top_row=(row == 0),
@@ -1190,7 +1190,7 @@ class ShortIntervalPlotter:
 				last_mappable = mappable
 
 				# Free the big binned array ref held locally (matplotlib keeps its own copy inside pcolormesh)
-				del mean_g, time_bins, ye, bins, result
+				del mean_g, time_bins, channel_edges, bins, result
 
 		fig.suptitle(fr'$|{field}|$ vs. Frequency vs. Time  $\left[{units}\right]$')
 
@@ -1291,11 +1291,11 @@ class ShortIntervalPlotter:
 		bins   = self._make_log_bins(fdf['frequency'].unique(), bin_factor, pad)
 		n_chan = len(bins)
 
-		channel_map  = {f: self._channelize(f, bins) for f in fdf['frequency'].unique()}
+		channel_map  = {freq: self._channelize(freq, bins) for freq in fdf['frequency'].unique()}
 		fdf['channel'] = fdf['frequency'].map(channel_map)
 
 		start_ns = np.datetime64(start, 'ns').astype(np.int64)
-		ye = np.arange(n_chan + 1)
+		channel_edges = np.arange(n_chan + 1)
 
 		# Time-bin range from the column's min/max directly, so no full-length
 		# seconds array is built just to take its min/max (the per-row seconds
@@ -1343,7 +1343,7 @@ class ShortIntervalPlotter:
 		# Drop the big intermediate DataFrame before returning
 		del fdf, sum_flat, count_flat, sum_grid, count_grid, row_times, row_channels, row_power, channel_map, filled
 
-		return (mean_g, time_bins, ye, bins, n_chan, vmi, vma, display_dt)
+		return (mean_g, time_bins, channel_edges, bins, n_chan, vmi, vma, display_dt)
 
 	def _acquire(self, key, probes, intervals):
 		"""The acquisition phase for a grid (acquisition.acquire), run before any
@@ -1563,11 +1563,11 @@ class ShortIntervalPlotter:
 		# and start the view at the 10 Hz channel. Set AFTER pcolormesh/overlay:
 		# ax.plot() (the overlay) autoscales the view when added, which would
 		# widen it back out to the full [0, n_chan] extent.
-		tick_freqs = [f for f in [10, 100, 1000] if f <= bins[-1]]
-		tick_channels = [self._channelize(f, bins) for f in tick_freqs]
+		tick_freqs = [freq for freq in [10, 100, 1000] if freq <= bins[-1]]
+		tick_channels = [self._channelize(freq, bins) for freq in tick_freqs]
 		ax.set_ylim(bottom=self._channelize(10, bins), top=n_chan)
 		ax.yaxis.set_major_locator(FixedLocator(tick_channels))
-		ax.set_yticklabels([str(f) for f in tick_freqs])
+		ax.set_yticklabels([str(freq) for freq in tick_freqs])
 
 		if is_left_col:
 			ax.set_ylabel(f'MMS{probe}\nFrequency (Hz)')

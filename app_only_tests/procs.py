@@ -107,7 +107,7 @@ def _tagged(tag):
 			continue
 		try:
 			with open(f'/proc/{pid}/environ', 'rb') as fh:
-				if f'PLASMACOOP_TEST_TAG={tag}'.encode() in fh.read():
+				if f'FFTCALCULATOR_TEST_TAG={tag}'.encode() in fh.read():
 					left.append(int(pid))
 		except OSError:
 			pass

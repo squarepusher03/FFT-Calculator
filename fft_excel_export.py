@@ -68,7 +68,7 @@ def _probe_dataframe(t_bins, mean, p_cnt, st, n_chan, with_date=False,
     counts = p_cnt[keep]
     power = mean[keep].astype(float)     # (n_kept, n_chan): row=time, col=bin
     power[counts == 0] = np.nan          # blank cells with no measurement
-    time_labels = [_fmt_ts(st + timedelta(seconds=float(t)), with_date) for t in left_edges_s[keep]]
+    time_labels = [_fmt_ts(st + timedelta(seconds=float(offset_s)), with_date) for offset_s in left_edges_s[keep]]
 
     # Per-bin extremes over the kept rows, ignoring blank cells. nanmax/nanmin warn
     # and return NaN on an all-NaN bin, which is the blank wanted here.

@@ -711,7 +711,7 @@ def write_event_csv(path, start, time_bins, mean_g, field, n_chan, layout):
 	                      with_date=True, layout=layout)
 	keep = (has_data > 0).any(axis=1)               # the drop_empty mask _probe_dataframe applies
 	kept_starts_s = np.asarray(time_bins[:mean_g.shape[0]], dtype=float)[keep]
-	labels = [label_ts(start + timedelta(seconds=float(t))) for t in kept_starts_s]
+	labels = [label_ts(start + timedelta(seconds=float(offset_s))) for offset_s in kept_starts_s]
 	if layout == 'wide':
 		if df.shape[1] - 2 != len(labels):          # trailing max_power / min_power columns
 			raise RuntimeError('CSV time columns do not match the grid -- _probe_dataframe changed shape')

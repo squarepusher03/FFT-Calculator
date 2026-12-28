@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 )
 
 import app_config
+import app_log
 import post_verify
 import preproc_archive
 import event_export as ee
@@ -190,6 +191,7 @@ class EventWindow(QMainWindow):
 		settings_layout.addWidget(self._build_archive_box())
 		settings_layout.addWidget(self._build_verify_box())
 		settings_layout.addWidget(self._build_download_box())
+		settings_layout.addWidget(self._build_log_box())
 		settings_layout.addStretch(1)
 		self.tabs.addTab(events_tab, 'Events')
 		self.tabs.addTab(settings_tab, 'Settings')
@@ -218,7 +220,7 @@ class EventWindow(QMainWindow):
 		                self.select_all_btn, self.clear_sel_btn,
 		                *(edit for pair in self.power_edits.values() for edit in pair),
 		                *self.archive_boxes.values(), self.verify_enabled, self.verify_cap,
-		                self.download_source, self.download_concurrent]
+		                self.download_source, self.download_concurrent, self.log_enabled, self.log_choose]
 		self._load_settings()       # the settings it had when it last closed, where they still fit
 		self._refresh_state()
 
@@ -447,6 +449,40 @@ class EventWindow(QMainWindow):
 		grid.setColumnStretch(2, 1)
 		return box
 
+	def _build_log_box(self):
+		"""The log (app_log), one file a day: off by default; its folder, logs in the program's folder unless another is
+		chosen. A change takes effect at once and is saved on close."""
+		box = QGroupBox('Log')
+		grid = QGridLayout(box)
+		self.log_enabled = QCheckBox('Write a log, one file a day (errors and their details, for finding out what '
+		                             'went wrong)')
+		self.log_folder = QLineEdit()
+		self.log_folder.setReadOnly(True)
+		self.log_choose = QPushButton('Choose...')
+		self._log_folder = ''         # '' = app_log.default_folder()
+		self.log_enabled.toggled.connect(self._apply_log)
+		self.log_choose.clicked.connect(self._choose_log_folder)
+		grid.addWidget(self.log_enabled, 0, 0, 1, 3)
+		grid.addWidget(QLabel('Folder'), 1, 0)
+		grid.addWidget(self.log_folder, 1, 1)
+		grid.addWidget(self.log_choose, 1, 2)
+		grid.setColumnStretch(1, 1)
+		return box
+
+	def _choose_log_folder(self):
+		start_dir = self.log_folder.text() or app_log.default_folder()
+		path = QFileDialog.getExistingDirectory(self, 'Choose the log folder', start_dir)
+		if path:
+			same = os.path.normcase(os.path.abspath(path)) == os.path.normcase(app_log.default_folder())
+			self._log_folder = '' if same else os.path.normpath(path)
+			self._apply_log()
+
+	def _apply_log(self, *_):
+		"""The Log box into app_log, for this process, at once."""
+		folder = app_config.native_path(self._log_folder) if self._log_folder else app_log.default_folder()
+		self.log_folder.setText(os.path.normpath(folder))
+		app_log.configure(self.log_enabled.isChecked(), folder)
+
 	def _apply_app_settings(self, cfg):
 		"""The archive and download sections of the settings file into the Settings tab."""
 		archive_settings = {**app_config.DEFAULTS.get('archive', {}), **(cfg.get('archive') or {})}
@@ -464,13 +500,18 @@ class EventWindow(QMainWindow):
 		self.verify_enabled.setChecked(bool(verify_settings.get('enabled')))
 		self.verify_cap.setValue(int(round(float(verify_settings.get('max_staged_gb', 20)))))
 		self.verify_cap.setEnabled(self.verify_enabled.isChecked())
+		log_settings = cfg.get('log') or {}
+		self._log_folder = str(log_settings.get('folder') or '')
+		self.log_enabled.setChecked(bool(log_settings.get('enabled')))
+		self._apply_log()
 
 	def _app_settings(self):
 		return {'archive': {key: checkbox.isChecked() for key, checkbox in self.archive_boxes.items()},
 		        'download': {'source': self.download_source.currentData(),
 		                     'concurrent': self.download_concurrent.value()},
 		        'post_verify': {'enabled': self.verify_enabled.isChecked(),
-		                        'max_staged_gb': self.verify_cap.value()}}
+		                        'max_staged_gb': self.verify_cap.value()},
+		        'log': {'enabled': self.log_enabled.isChecked(), 'folder': self._log_folder}}
 
 	def _build_events_area(self):
 		layout = QVBoxLayout()
@@ -822,7 +863,7 @@ class EventWindow(QMainWindow):
 		self._cancel.clear()
 		self._clear_events('')
 		print(f'--- Find events: {ee.label_ts(rng.start)} up to {ee.label_ts(rng.end)} UTC, '
-		      f'{ee.fields_suffix(fields)}, {", ".join(f"MMS{p}" for p in probes)}')
+		      f'{ee.fields_suffix(fields)}, {", ".join(f"MMS{probe}" for probe in probes)}')
 		self._start_verify(rng, fields, probes)
 		# FGM is checked -- and offered for download -- together with B and E: it
 		# feeds the f_ce line and the FGM coverage column of the event list.

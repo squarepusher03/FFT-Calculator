@@ -19,6 +19,6 @@ if __name__ == '__main__':
 	import multiprocessing
 	multiprocessing.freeze_support()
 	import instance_lock
-	instance_lock.take_or_exit()                    # the one lock: no other PlasmaCoop program runs meanwhile
+	instance_lock.take_or_exit()                    # the one lock: no other FFTCalculator program runs meanwhile
 	from event_window import main
 	raise SystemExit(main())

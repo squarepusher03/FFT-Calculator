@@ -1,6 +1,6 @@
 # Installer-only tests
 
-**This suite tests `PlasmaCoop-Setup-<version>.exe` and nothing else.** When the job is "test the installer", this is
+**This suite tests `FFTCalculator-Setup-<version>.exe` and nothing else.** When the job is "test the installer", this is
 the suite to run, and the only one. (Graham, 2026-12-20: "write a new test suite exclusively for the installer and work
 with that. It should be apparent to other agents that it's exclusively for the installer.")
 
@@ -20,7 +20,7 @@ The report is `<lab>/runs/setup-only-<time>/report.md`, with Setup's own logs an
   here. The older, wider tests are `installer/checks/` and `vm/*_test.py`; this suite imports nothing from them.
 - **Only in the VM.** `guest_cases.ps1` refuses to run outside a vmlab VM. Never run Setup on Graham's PC to test it.
 - **One VM at a time.** `run.py` stops if another VM is running or memory is short.
-- **No uninstaller between cases.** A case starts by wiping PlasmaCoop by hand (`Wipe`), so a fault in the uninstaller
+- **No uninstaller between cases.** A case starts by wiping FFTCalculator by hand (`Wipe`), so a fault in the uninstaller
   can neither break nor hide an installer result.
 - A refusal must give its own reason in Setup's log and write nothing. An install is compared file by file (SHA-256)
   with the build's `stage/`.

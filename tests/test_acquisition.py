@@ -1,7 +1,7 @@
 """The acquisition phase (acquisition.py): download, validate, retry -- before any
 computation -- so the compute phase never meets a corrupt file.
 
-Every rule Graham set is pinned here (DESIGN_acquisition-phase.md §6):
+Every rule Graham set is pinned here:
 
   * a failed copy is deleted on the spot, every attempt, and counted;
   * a file that never validates is downloaded exactly 5 times, then given up;

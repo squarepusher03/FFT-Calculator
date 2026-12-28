@@ -72,14 +72,14 @@ def test_an_archived_cdf_reads_exactly_as_the_cdf_did(tmp_path, monkeypatch, key
 	data = str(tmp_path / 'pydata')
 	curr, nxt = _pair(data, key, bad)
 	inst, mode = INSTRUMENTS[key]
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	want_scan = ffttest._scan_cdf_files(data, inst, mode, 1)
 	want_ffts = _ffts(key, curr, nxt)
 	want = [_readers(key, p) for p in (curr, nxt)]
 	want_mtime = [os.path.getmtime(p) for p in (curr, nxt)]
 	assert len(want_ffts[0]) and len(want_ffts[1])
 
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')                 # archive, and delete each CDF
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')                 # archive, and delete each CDF
 	out = pa.archive_cdfs([curr, nxt], key, log=lambda *_: None)
 	assert (out['archived'], out['deleted']) == (2, 2) and not os.path.exists(curr) and not os.path.exists(nxt)
 
@@ -100,7 +100,7 @@ def test_archiving_stores_in_batches_and_deletes_only_behind_verified_rows(tmp_p
 	import drive_read
 	data = str(tmp_path / 'pydata')
 	paths = [write_cdf(data, 'B', f'2021022310{m:02d}00', T(60 * m), 4096) for m in range(5)]
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	monkeypatch.setattr(pa, 'STORE_BATCH_ROWS', 2)
 	sizes, real_store, real_rows = [], pa._store_rows, drive_read.rows
 	bad = os.path.basename(paths[3])
@@ -132,9 +132,9 @@ def test_prewarm_from_the_archive_writes_the_pickles_the_cdfs_gave(tmp_path, mon
 	data = str(tmp_path / 'pydata')
 	curr, nxt = _pair(data, 'B')
 	spec = [('Bz', 1, 0.25, 3000, [(T(0), T(8), False)])]
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	ffttest.prewarm(data, str(tmp_path / 'cache_cdf'), spec, write_manifest=False, max_workers=2)
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	pa.archive_cdfs([curr, nxt], 'B', log=lambda *_: None)
 	ffttest.prewarm(data, str(tmp_path / 'cache_arch'), spec, write_manifest=False, max_workers=2)
 	for ft in (T(0), T(4)):
@@ -148,11 +148,11 @@ def test_archiving_a_cdf_does_not_make_its_fft_pickle_stale(tmp_path, monkeypatc
 	data, cache = str(tmp_path / 'pydata'), str(tmp_path / 'cache')
 	curr, nxt = _pair(data, 'B')
 	spec = [('Bz', 1, 0.25, 3000, [(T(0), T(8), False)])]
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	ffttest.prewarm(data, cache, spec, write_manifest=False, max_workers=2)
 	pkl = ffttest._fft_pickle_path(cache, 'scm', 'scb', 0.25, T(0), probe=1)
 	before = os.path.getmtime(pkl)
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	pa.archive_cdfs([curr, nxt], 'B', log=lambda *_: None)
 	ffttest._invalidate_if_stale(pkl, ffttest._read_version(pkl), source_paths=(curr, nxt))
 	assert os.path.exists(pkl) and os.path.getmtime(pkl) == before
@@ -161,7 +161,7 @@ def test_archiving_a_cdf_does_not_make_its_fft_pickle_stale(tmp_path, monkeypatc
 def test_acquisition_archives_verifies_and_leaves_no_cdf(tmp_path, monkeypatch):
 	data, cache = str(tmp_path / 'pydata'), str(tmp_path / 'cache')
 	curr, nxt = _pair(data, 'E')
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	logs = []
 	got = acquisition.acquire('E', [1], T(0), T(8), data_dir=data, pickle_root=cache, download=False, log=logs.append)
 	assert got.files[1] == [curr, nxt]                              # listed at their paths, from the archive
@@ -189,7 +189,7 @@ def test_acquisition_archives_verifies_and_leaves_no_cdf(tmp_path, monkeypatch):
 def test_a_corrupt_archived_row_is_dropped_and_reported_when_it_cannot_be_fetched(tmp_path, monkeypatch):
 	data, cache = str(tmp_path / 'pydata'), str(tmp_path / 'cache')
 	curr, nxt = _pair(data, 'B')
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	import app_config
 	app_config.update('archive', {'verify_each_request': True})       # the per-request check (off by default)
 	acquisition.acquire('B', [1], T(0), T(8), data_dir=data, pickle_root=cache, download=False, log=lambda *_: None)
@@ -212,7 +212,7 @@ def test_a_corrupt_archived_row_is_dropped_and_reported_when_it_cannot_be_fetche
 def test_with_the_archive_off_acquisition_keeps_every_cdf_and_makes_no_database(tmp_path, monkeypatch):
 	data, cache = str(tmp_path / 'pydata'), str(tmp_path / 'cache')
 	curr, nxt = _pair(data, 'B')
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'off')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'off')
 	got = acquisition.acquire('B', [1], T(0), T(8), data_dir=data, pickle_root=cache, download=False,
 	                          log=lambda *_: None)
 	assert got.files[1] == [curr, nxt] and os.path.exists(curr) and os.path.exists(nxt)
@@ -222,7 +222,7 @@ def test_with_the_archive_off_acquisition_keeps_every_cdf_and_makes_no_database(
 def test_cdaweb_skips_a_file_the_archive_holds_at_its_listed_size(tmp_path, monkeypatch):
 	data = str(tmp_path / 'pydata')
 	curr, nxt = _pair(data, 'B')
-	monkeypatch.setenv('PLASMACOOP_ARCHIVE', 'on')
+	monkeypatch.setenv('FFTCALCULATOR_ARCHIVE', 'on')
 	pa.archive_cdfs([curr, nxt], 'B', log=lambda *_: None)
 	held = cdaweb._archive_held(data, 'scm', 'scb', 1)
 	assert set(held) == {os.path.basename(curr), os.path.basename(nxt)}
