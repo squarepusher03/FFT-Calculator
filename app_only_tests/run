@@ -14,6 +14,8 @@
 #
 # The VM is the clean machine: it is reset to its 'base' snapshot (no Python, no packages), and only the Setup and
 # this folder go in, by guest control (vm/vmlab). Results come back to <lab>/runs/app-tests-<time>/.
+# A guest that hangs (no heartbeat for 5 min, by its VBox.log) is not the suite's doing: its screen, stall signs and
+# VBox.log are kept in hang-1/ there, and the suite runs once more from a clean reset (not with --no-reset or --again).
 # vm/vmlab runs on this PC's Windows venv Python, only to drive VirtualBox; nothing of it enters the VM.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -53,16 +55,20 @@ echo "results: $RUNS"
 others="$("$VMLAB" list 2>/dev/null | tr -d '\r' | awk -v me="$PROFILE" '$2 == "running" && $1 != me {print $1}' || true)"
 if [ -n "$others" ]; then echo "run: another VM is running (one VM at a time): $others" >&2; exit 2; fi
 
-if [ "$NORESET" = 0 ]; then
-	echo "== resetting the VM to its clean snapshot"
-	"$VMLAB" reset "$PROFILE"
-fi
-"$VMLAB" run "$PROFILE" -- powershell.exe -NoProfile -Command \
-	"Remove-Item -LiteralPath '$IO\\app_only_tests','$IO\\results' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path '$IO' | Out-Null" >/dev/null
-if [ "$AGAIN" = 0 ]; then
-	"$VMLAB" push "$PROFILE" "$SETUP" "$IO"
-fi
-"$VMLAB" push "$PROFILE" "$HERE" "$IO"
+# The VM made ready: reset (unless --no-reset), the in/out folder emptied, Setup (unless --again) and the suite copied in.
+prepare() {
+	if [ "$NORESET" = 0 ]; then
+		echo "== resetting the VM to its clean snapshot"
+		"$VMLAB" reset "$PROFILE"
+	fi
+	"$VMLAB" run "$PROFILE" -- powershell.exe -NoProfile -Command \
+		"Remove-Item -LiteralPath '$IO\\app_only_tests','$IO\\results' -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force -Path '$IO' | Out-Null" >/dev/null
+	if [ "$AGAIN" = 0 ]; then
+		"$VMLAB" push "$PROFILE" "$SETUP" "$IO"
+	fi
+	"$VMLAB" push "$PROFILE" "$HERE" "$IO"
+}
+prepare
 
 guest=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$IO\\app_only_tests\\vm_guest.ps1"
        -Setup "$IO\\$(basename "$SETUP")" -Cases "$CASES")
@@ -71,13 +77,26 @@ guest=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$IO\\app_only_te
 [ "${#TESTS[@]}" -gt 0 ] && guest+=(-Tests "${TESTS[*]}")
 [ "$AGAIN" = 1 ] && guest+=(-NoInstall)
 echo "== in the VM: clean check, install, suite"
-set +e
-"$VMLAB" run "$PROFILE" -- "${guest[@]}" | tee "$RUNS/console.log"
-rc=${PIPESTATUS[0]}
-set -e
+attempt=1
+while :; do
+	set +e
+	"$VMLAB" run "$PROFILE" --hang-evidence "$(wslpath -w "$RUNS")\\hang-$attempt" -- "${guest[@]}" | tee "$RUNS/console.log"
+	rc=${PIPESTATUS[0]}
+	set -e
+	if [ "$rc" != 75 ] || [ "$attempt" = 2 ] || [ "$NORESET" = 1 ]; then    # 75: vmlab's exit code for a hung guest
+		break
+	fi
+	mkdir -p "$RUNS/hang-1"
+	mv "$RUNS/console.log" "$RUNS/hang-1/console.log"
+	echo "== the guest hung; its screen, stall signs and VBox.log are in $RUNS/hang-1. Rerunning once from a clean reset." \
+		| tee "$RUNS/rerun.txt"
+	prepare
+	attempt=2
+done
 "$VMLAB" pull "$PROFILE" "$IO\\results" "$(wslpath -w "$RUNS")" || echo "run: could not copy the results out" >&2
 if [ "$KEEP" = 0 ]; then
 	"$VMLAB" down "$PROFILE" || true
 fi
+[ -f "$RUNS/rerun.txt" ] && cat "$RUNS/rerun.txt"
 echo "== suite exit code $rc; results in $RUNS"
 exit "$rc"

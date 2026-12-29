@@ -124,6 +124,17 @@ def update(section, values):
 	return cfg
 
 
+def forget(section, keys):
+	"""Remove `keys` from one section of the file, saving it only when one of them was there. Returns the settings."""
+	cfg = load()
+	values = cfg.get(section)
+	if isinstance(values, dict) and any(key in values for key in keys):
+		for key in keys:
+			values.pop(key, None)
+		save(cfg)
+	return cfg
+
+
 def native_path(p, nt=None):
 	"""The same folder as this platform names it: 'E:/x' <-> '/mnt/e/x'. Other paths come back as they are."""
 	nt = (os.name == 'nt') if nt is None else nt

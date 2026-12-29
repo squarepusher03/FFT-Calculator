@@ -69,8 +69,9 @@ def prepare(lab, setup, cases):
 	return out, facts
 
 
-def report(run, facts, cases):
-	"""report.md from every case's results.jsonl so far: (failed checks, cases not set up or not finished)."""
+def report(run, facts, cases, reruns=()):
+	"""report.md from every case's results.jsonl so far: (failed checks, cases not set up or not finished). `reruns`:
+	the notes setup_only.keep_hang returned, one per case rerun after a guest hang."""
 	parts, bad, undone, total, start = [], [], [], 0, {}
 	for c in cases:
 		path = os.path.join(run, c, 'results.jsonl')
@@ -96,9 +97,25 @@ def report(run, facts, cases):
 		out += ['## Failed', ''] + [f'- **{r["case"]}**: {r["check"].strip()}. {r["detail"]}' for r in bad] + ['']
 	if undone:
 		out += ['## Not tested (says nothing about the uninstaller)', ''] + [f'- **{c}**: {w}' for c, w in undone] + ['']
+	if reruns:
+		out += ['## Rerun after a guest hang', ''] + [f'- {note}' for note in reruns] + ['']
 	with open(os.path.join(run, 'report.md'), 'w', encoding='utf-8') as fh:
 		fh.write('\n'.join(out + parts))
 	return len(bad), len(undone)
+
+
+def run_case(g, c, run, facts, cases, reruns):
+	"""One case on the VM's desktop, its results copied out to <run>/<c> and the report rewritten."""
+	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
+	try:
+		g.run([vmlab.PS_EXE, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', guest_dir + '\\guest_cases.ps1', '-Case', c],
+		      desktop=True, timeout=CASE_LIMIT)
+	finally:
+		try:
+			g.pull(f'{guest_dir}\\out\\{c}', run)
+		except vmlab.Fail as e:
+			vmlab.say(f'  {c}: results not copied out: {e}')
+		report(run, facts, cases, reruns)
 
 
 def main(argv=None):
@@ -118,25 +135,27 @@ def main(argv=None):
 	vmlab.say(f'Uninstaller-only tests: {", ".join(cases)}. Results: {run}')
 	folder, facts = prepare(lab, a.setup, cases)
 	vmlab.say(f'The uninstaller of {facts["setup"]}. Bringing the VM up clean...')
-	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
+	reruns = []
 	try:
 		g = vmlab.reset(lab, p)
 		g.push(folder, vmlab.GUEST_IO)
 		vmlab.say('Copied in. Running on the VM\'s desktop.')
 		for c in cases:
-			try:
-				g.run([vmlab.PS_EXE, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', guest_dir + '\\guest_cases.ps1', '-Case', c],
-				      desktop=True, timeout=CASE_LIMIT)
-			finally:
+			for attempt in (1, 2):           # a case the guest hangs in is rerun once, on a VM reset clean
 				try:
-					g.pull(f'{guest_dir}\\out\\{c}', run)
-				except vmlab.Fail as e:
-					vmlab.say(f'  {c}: results not copied out: {e}')
-				report(run, facts, cases)
+					run_case(g, c, run, facts, cases, reruns)
+					break
+				except vmlab.GuestHung as e:
+					if attempt == 2:
+						vmlab.keep_hang_evidence(vmlab.vm_name(p), os.path.join(run, f'hang-{c}-again'))
+						raise
+					reruns.append(setup_only.keep_hang(run, p, c, e))
+					g = vmlab.reset(lab, p)
+					g.push(folder, vmlab.GUEST_IO)
 	finally:
 		vmlab.power_off(vmlab.vm_name(p), gracefully=False)
 		shutil.rmtree(folder, ignore_errors=True)
-	bad, undone = report(run, facts, cases)
+	bad, undone = report(run, facts, cases, reruns)
 	vmlab.say(f'{bad} failed, {undone} not tested. {os.path.join(run, "report.md")}')
 	return 1 if bad else 3 if undone else 0
 

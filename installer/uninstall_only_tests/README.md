@@ -26,6 +26,9 @@ pictures of the boxes in a folder beside it. Exit codes: 0 all passed, 1 a check
 - **Only in the VM.** `guest_cases.ps1` refuses to run outside a vmlab VM. Never uninstall anything on Graham's PC to
   test it.
 - **One VM at a time.** `run.py` stops if another VM is running or memory is short.
+- **A hung guest is rerun once.** A case in which the guest sends no heartbeat for 5 minutes (`vmlab.GuestHung`, by
+  its own VBox.log) says nothing about the uninstaller. Its screen, stall signs and VBox.log go to `hang-<case>/`, and
+  that case runs once more on a VM reset clean; `report.md` lists it under "Rerun after a guest hang".
 - **Between cases an install is wiped by hand** (`Wipe`), never by the uninstaller. What a case makes outside the
   install is named `sot*`, on Q: or R:, so the next wipe finds it.
 - **A refusal** must give its own reason in the uninstaller's log and change nothing: files, database, registry,
@@ -61,5 +64,5 @@ the uninstaller only has to delete). The uninstaller and its log are the real on
 | `left` | light | A file it may not delete, files opened after it began, two uninstallers at once |
 | `damaged` | light | `unins000.dat` missing, cut short or empty; an install half deleted by hand; an odd temp folder |
 | `killed` | real | Killed partway: running it again finishes, and so does Setup again followed by an uninstall |
-| `upgrade` | real | Installed by 2026.12.16, upgraded, uninstalled |
+| `upgrade` | real | Installed by 2026.12.28, upgraded, uninstalled |
 | `wizard` | both | Every box by hand, its default button and its answers; the real app open, then closed |

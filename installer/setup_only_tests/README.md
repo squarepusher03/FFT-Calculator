@@ -20,6 +20,9 @@ The report is `<lab>/runs/setup-only-<time>/report.md`, with Setup's own logs an
   here. The older, wider tests are `installer/checks/` and `vm/*_test.py`; this suite imports nothing from them.
 - **Only in the VM.** `guest_cases.ps1` refuses to run outside a vmlab VM. Never run Setup on Graham's PC to test it.
 - **One VM at a time.** `run.py` stops if another VM is running or memory is short.
+- **A hung guest is rerun once.** A guest that sends no heartbeat for 5 minutes has hung, by its own VBox.log
+  (`vmlab.GuestHung`); that says nothing about Setup. Its screen, stall signs and VBox.log go to `hang-run/`, and the
+  whole run is made once more from a clean reset; `report.md` says so.
 - **No uninstaller between cases.** A case starts by wiping FFTCalculator by hand (`Wipe`), so a fault in the uninstaller
   can neither break nor hide an installer result.
 - A refusal must give its own reason in Setup's log and write nothing. An install is compared file by file (SHA-256)
@@ -37,6 +40,6 @@ The report is `<lab>/runs/setup-only-<time>/report.md`, with Setup's own logs an
 | `reinstall` | Settings that cannot be written (exit 10); then a used install keeps its settings and database |
 | `unicode` | Greek, CJK, emoji and punctuation at the longest length; a kept database on exFAT |
 | `killed` | Setup killed in a first install and in a reinstall; running it again finishes both |
-| `upgrade` | From 2026.12.16, with an unreadable settings file and the user's own file in the database folder |
+| `upgrade` | From 2026.12.28, with an unreadable settings file and the user's own file in the database folder |
 | `legacy` | Over the first, flat folder layout, with the program on exFAT |
 | `wizard` | The pages by hand: mistakes, Back, Cancel, Cancel while copying, Finish and the app starting |

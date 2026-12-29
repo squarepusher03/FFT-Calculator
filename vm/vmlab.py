@@ -68,6 +68,14 @@ class Fail(Exception):
 	pass
 
 
+class GuestHung(Fail):
+	"""The guest stopped answering by its own VBox.log (see _Nudge.watch_log), not because of what it was asked to
+	run. A suite keeps the evidence (keep_hang_evidence) and reruns once from a clean reset."""
+
+
+HUNG_EXIT = 75                                      # `vmlab run`'s exit code when the guest hung (app_only_tests/run)
+
+
 def say(msg):
 	print(msg, flush=True)
 
@@ -274,10 +282,19 @@ def wait_off(name, timeout):
 # every wait, guest control included. Measured 2026-12-16 21:21: the last vCPU's longest run 183.3 s, exactly
 # /TM/VirtualSync/GivenUp; the other three never over 0.95 s; a debugger request brought the guest back. So while this
 # process holds a VM up (bring_up to power_off), a thread asks for the last vCPU's instruction pointer once a second
-# (50-65 ms each), which takes that thread out of the hypervisor: a stall lasts about a second. `vmlab up` ends at once,
-# so a VM it leaves running is not nudged.
+# (50-65 ms each), which takes that thread out of the hypervisor: a stall lasts about a second. `vmlab run`, `push` and
+# `pull` nudge for as long as each of them runs, so a suite made of separate vmlab commands (app_only_tests/run) is
+# nudged while a command works in the guest. `vmlab up` ends at once, so a VM it leaves running is not nudged.
 NUDGE_EVERY = 1.0
 _nudges = {}
+
+# A guest that has really hung. VirtualBox writes "Guest seems to be unresponsive" to VBox.log 4 s after the guest's
+# last heartbeat, and "Guest is alive" when one comes again. A busy guest is late by seconds; the 12-28 12:38 freeze
+# (the app suite, un-nudged) sent none for 13 min, nor did the 12-18 Windows hang. HUNG_AFTER of silence is a hang.
+HUNG_AFTER = 300
+SILENT, ALIVE = 'Guest seems to be unresponsive', 'Guest is alive'
+STALL_SIGNS = re.compile(r'Guest seems to be unresponsive|Guest is alive|AHCI#\d: Port \d reset|Giving up catch-up|'
+                         r'Guru Meditation')
 
 
 class _Nudge:
@@ -288,6 +305,11 @@ class _Nudge:
 		self.name, self.cpu = name, int(cpus.group(1)) - 1 if cpus else 0
 		self.log = os.path.join(logs.group(1).replace('\\\\', '\\'), 'VBox.log') if logs else None
 		self.stop, self.calls, self.slow = threading.Event(), 0, 0
+		self.hung, self.silent_since, self.signs = threading.Event(), None, []
+		try:
+			self.log_read = os.path.getsize(self.log) if self.log else 0      # only what this run's VM writes from now
+		except OSError:
+			self.log_read = 0
 		self.thread = threading.Thread(target=self._run, name=f'nudge {name}', daemon=True)
 		self.thread.start()
 
@@ -305,6 +327,33 @@ class _Nudge:
 				say(f'  nudge: {self.name} vCPU {self.cpu} took {time.monotonic() - t:.0f} s to answer')
 			if r is not None and r.returncode != 0 and not running(self.name):
 				return                       # the guest shut itself down
+			if self.calls % 10 == 0:
+				self.watch_log()
+
+	def watch_log(self):
+		"""Read what VBox.log gained since the last look: keep its stall signs, and set `hung` once the guest has sent
+		no heartbeat for HUNG_AFTER seconds."""
+		try:
+			size = os.path.getsize(self.log)
+			if size < self.log_read:         # a new VBox.log (the VM was started again)
+				self.log_read = 0
+			with open(self.log, 'rb') as fh:
+				fh.seek(self.log_read)
+				added = fh.read(size - self.log_read)
+		except (OSError, TypeError):
+			return
+		end = added.rfind(b'\n') + 1        # a line still being written is read next time
+		self.log_read += end
+		for line in added[:end].decode('utf-8', 'replace').splitlines():
+			if STALL_SIGNS.search(line) and len(self.signs) < 40:
+				self.signs.append(f'{datetime.datetime.now():%H:%M:%S} {line.strip()[:160]}')
+			if SILENT in line and self.silent_since is None:
+				self.silent_since = time.monotonic()
+			elif ALIVE in line:
+				self.silent_since = None
+		if self.silent_since is not None and not self.hung.is_set() and time.monotonic() - self.silent_since > HUNG_AFTER:
+			self.hung.set()
+			say(f'  {self.name}: no heartbeat from the guest for {HUNG_AFTER // 60} min; it has hung.')
 
 	def report(self):
 		"""What the guest's clock lost to stalls over 60 s (/TM/VirtualSync/GivenUp) and the last vCPU's longest
@@ -335,6 +384,28 @@ def nudge(name):
 	n = _nudges.get(name)
 	if n is None or not n.thread.is_alive():
 		_nudges[name] = _Nudge(name)
+
+
+def guest_hung(name, now_silent=False):
+	"""Whether VM `name` has hung by its VBox.log: no heartbeat for HUNG_AFTER s, or (now_silent) none right now."""
+	n = _nudges.get(name)
+	if n is None:
+		return False
+	n.watch_log()
+	return n.hung.is_set() or (now_silent and n.silent_since is not None)
+
+
+def keep_hang_evidence(name, dest):
+	"""A hung VM's screen, its stall signs and its VBox.log, into `dest`, before it is switched off; the folder."""
+	os.makedirs(dest, exist_ok=True)
+	vbm('controlvm', name, 'screenshotpng', os.path.join(dest, 'screen.png'), check=False, quiet=True, timeout=60)
+	n = _nudges.get(name)
+	if n is not None:
+		with open(os.path.join(dest, 'stall_signs.txt'), 'w', encoding='utf-8') as fh:
+			fh.write('\n'.join(n.signs) + '\n')
+		if n.log and os.path.exists(n.log):
+			shutil.copyfile(n.log, os.path.join(dest, 'VBox.log'))
+	return dest
 
 
 def power_off(name, gracefully=True):
@@ -666,12 +737,26 @@ class WindowsGuest:
 		"""One guestcontrol command as the test user (or the administrator): (returncode, stdout, stderr)."""
 		cmd = [os.path.join(vbox_dir(), 'VBoxManage.exe'), 'guestcontrol', self.name, sub, '--username', self._user(admin),
 		       '--passwordfile', self.lab.password_file, *args]
-		try:
-			r = subprocess.run([str(a) for a in cmd], capture_output=True, text=True, encoding='utf-8', errors='replace',
-			                   timeout=timeout)
-		except subprocess.TimeoutExpired:
-			raise Fail(f'{self.name} did not answer a guest command in {timeout} s. {WEDGED}')
-		return r.returncode, r.stdout, r.stderr
+		if guest_hung(self.name):
+			raise GuestHung(f'{self.name} has hung (no heartbeat for {HUNG_AFTER // 60} min); not asked to {sub}.')
+		proc = subprocess.Popen([str(a) for a in cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+		                        stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace')
+		started = time.monotonic()
+		while True:
+			try:
+				out, err = proc.communicate(timeout=5)
+				return proc.returncode, out, err
+			except subprocess.TimeoutExpired:
+				pass
+			late = timeout is not None and time.monotonic() - started > timeout
+			if guest_hung(self.name, now_silent=late):
+				proc.kill()
+				proc.communicate()
+				raise GuestHung(f'{self.name} has hung: no heartbeat from the guest while it ran a guest command ({sub}).')
+			if late:
+				proc.kill()
+				proc.communicate()
+				raise Fail(f'{self.name} did not answer a guest command in {timeout} s. {WEDGED}')
 
 	def _copy_in(self, host_file, admin=False, timeout=3600):
 		"""host_file -> GUEST_IO\\<its name>; returns the guest path."""
@@ -1081,13 +1166,21 @@ def cmd_run(args):
 	argv = args.command
 	if not argv:
 		raise Fail('Nothing to run: vmlab run <profile> -- <command...>')
-	_require_vm(p)
-	return guest(lab, p).run(argv, admin=args.admin, desktop=args.desktop, cwd=args.cwd, timeout=args.timeout)
+	name = _require_vm(p)
+	if running(name):
+		nudge(name)
+	try:
+		return guest(lab, p).run(argv, admin=args.admin, desktop=args.desktop, cwd=args.cwd, timeout=args.timeout)
+	except GuestHung:
+		if args.hang_evidence:
+			say(f'Its screen, stall signs and VBox.log: {keep_hang_evidence(name, args.hang_evidence)}')
+		raise
 
 
 def cmd_push(args):
 	lab, p = find_lab(args.lab), profile(args.profile)
-	_require_vm(p)
+	if running(_require_vm(p)):
+		nudge(vm_name(p))
 	guest(lab, p).push(os.path.abspath(args.src), args.dest, admin=args.admin)
 	say(f'{args.src} -> {vm_name(p)}:{args.dest}')
 	return 0
@@ -1095,7 +1188,8 @@ def cmd_push(args):
 
 def cmd_pull(args):
 	lab, p = find_lab(args.lab), profile(args.profile)
-	_require_vm(p)
+	if running(_require_vm(p)):
+		nudge(vm_name(p))
 	guest(lab, p).pull(args.src, os.path.abspath(args.dest), admin=args.admin)
 	say(f'{vm_name(p)}:{args.src} -> {args.dest}')
 	return 0
@@ -1303,6 +1397,7 @@ def parse(argv):
 	s = sub.add_parser('snapshot'); s.add_argument('profile'); s.add_argument('name'); s.set_defaults(fn=cmd_snapshot)
 	s = sub.add_parser('run'); s.add_argument('profile'); s.add_argument('--admin', action='store_true')
 	s.add_argument('--desktop', action='store_true'); s.add_argument('--cwd'); s.add_argument('--timeout', type=float)
+	s.add_argument('--hang-evidence', metavar='DIR', help='if the guest hangs, keep its screen and VBox.log here')
 	s.add_argument('command', nargs='*'); s.set_defaults(fn=cmd_run)
 	for n, fn in (('push', cmd_push), ('pull', cmd_pull)):
 		s = sub.add_parser(n); s.add_argument('profile'); s.add_argument('src'); s.add_argument('dest')
@@ -1332,7 +1427,7 @@ def main(argv):
 		return args.fn(args)
 	except Fail as e:
 		print(f'vmlab: {e}', file=sys.stderr)
-		return 1
+		return HUNG_EXIT if isinstance(e, GuestHung) else 1
 
 
 if __name__ == '__main__':

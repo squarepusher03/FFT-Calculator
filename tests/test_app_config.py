@@ -49,6 +49,18 @@ def test_update_merges_into_one_section():
 	assert cfg['download'] == app_config.DEFAULTS['download']
 
 
+def test_forget_removes_keys_from_one_section_and_saves_only_when_one_was_there():
+	app_config.update('event_ui', {'save_folder': 'E:/old', 'lpf_hz': 3000})
+	cfg = app_config.forget('event_ui', ('save_folder',))
+	assert cfg['event_ui'] == {'lpf_hz': 3000} and app_config.load()['event_ui'] == {'lpf_hz': 3000}
+	with open(app_config.path(), encoding='utf-8') as fh:
+		assert 'save_folder' not in json.load(fh)['event_ui']
+	before = os.stat(app_config.path()).st_mtime_ns
+	os.utime(app_config.path(), ns=(before - 10**9, before - 10**9))
+	app_config.forget('event_ui', ('save_folder',))                 # nothing to remove: the file is not rewritten
+	assert os.stat(app_config.path()).st_mtime_ns == before - 10**9
+
+
 @pytest.mark.parametrize('given, nt, expected', [
 	('E:/FFTCalculator/pydata', False, '/mnt/e/FFTCalculator/pydata'),
 	('E:\\FFTCalculator\\pydata', False, '/mnt/e/FFTCalculator/pydata'),

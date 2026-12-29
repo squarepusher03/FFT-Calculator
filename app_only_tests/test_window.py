@@ -192,7 +192,7 @@ def test_run_writes_into_the_output_folder_without_asking(window, standard, out_
 	monkeypatch.setattr(ew.QFileDialog, 'getExistingDirectory', staticmethod(lambda *a, **k: asked.append(a) or ''))
 	W.ask(window, day, fields=('B',))
 	W.find(window)
-	assert os.path.normcase(window.output_folder.text()) == os.path.normcase(os.path.normpath(out_dir))
+	assert os.path.normcase(window.output_folder_box.text()) == os.path.normcase(os.path.normpath(out_dir))
 	ran = W.run(window)
 	assert asked == [], 'Run asks for no folder'
 	top = os.path.join(out_dir, ee.top_folder_name(ee.events_span(ran), ('B',), window.lpf.value(), window._fce_on()))
@@ -227,7 +227,7 @@ def test_the_default_output_folder_is_made_at_the_first_run(qapp, settings, monk
 	w.dialogs = dialogs
 	w.show()
 	try:
-		assert w.output_folder.text() == default
+		assert w.output_folder_box.text() == default
 		assert not os.path.exists(default), 'made at the first Run, not before'
 		W.ask(w, day, fields=('B',))
 		W.find(w)
@@ -254,14 +254,14 @@ def test_output_box_chooses_resets_and_is_saved(qapp, settings, monkeypatch, tmp
 	os.makedirs(chosen)
 	dialogs.folder = chosen
 	w.output_choose.click()
-	assert w.output_folder.text() == os.path.normpath(chosen)
+	assert w.output_folder_box.text() == os.path.normpath(chosen)
 	w.close()
 	with open(conftest.CONFIG, encoding='utf-8') as fh:
 		assert json.load(fh)['output'] == {'folder': os.path.normpath(chosen)}
 	again = ew.EventWindow()
-	assert again.output_folder.text() == os.path.normpath(chosen)
+	assert again.output_folder_box.text() == os.path.normpath(chosen)
 	again.output_default.click()                              # Default: back to Documents\FFTCalculator
-	assert again.output_folder.text() == ew.default_output_folder()
+	assert again.output_folder_box.text() == ew.default_output_folder()
 	again.output_choose.click()                               # the chosen folder once more, then
 	dialogs.folder = ew.default_output_folder()               # the default folder chosen by hand: saved as ''
 	again.output_choose.click()
@@ -355,12 +355,12 @@ def test_log_box_is_off_by_default_applies_at_once_and_is_saved(qapp, settings, 
 	w = ew.EventWindow()
 	try:
 		assert not w.log_enabled.isChecked() and not app_log._enabled
-		assert os.path.normcase(w.log_folder.text()) == os.path.normcase(app_log.default_folder())
+		assert os.path.normcase(w.log_folder_box.text()) == os.path.normcase(app_log.default_folder())
 		assert w.log_enabled in w._inputs and w.log_choose in w._inputs, 'held still while a step runs'
 		chosen = os.path.join(str(tmp_path), 'my logs')
 		dialogs.folder = chosen
 		w.log_choose.click()
-		assert w.log_folder.text() == os.path.normpath(chosen)
+		assert w.log_folder_box.text() == os.path.normpath(chosen)
 		w.log_enabled.setChecked(True)                      # at once, no restart
 		written = app_log.log('from the window')               # today's file, in the folder chosen
 		assert written == os.path.join(os.path.normpath(chosen), app_log.file_name())
@@ -368,7 +368,7 @@ def test_log_box_is_off_by_default_applies_at_once_and_is_saved(qapp, settings, 
 		with open(conftest.CONFIG, encoding='utf-8') as fh:
 			assert json.load(fh)['log'] == {'enabled': True, 'folder': os.path.normpath(chosen)}
 		again = ew.EventWindow()
-		assert again.log_enabled.isChecked() and again.log_folder.text() == os.path.normpath(chosen)
+		assert again.log_enabled.isChecked() and again.log_folder_box.text() == os.path.normpath(chosen)
 		dialogs.folder = app_log.default_folder()            # the default folder chosen again is saved as ''
 		again.log_choose.click()
 		again.log_enabled.setChecked(False)
@@ -379,6 +379,18 @@ def test_log_box_is_off_by_default_applies_at_once_and_is_saved(qapp, settings, 
 	finally:
 		app_log.configure(False, None)
 	assert not os.path.exists(app_log.default_folder())
+
+
+def test_a_retired_setting_is_dropped_when_the_window_saves(qapp, settings, monkeypatch, out_dir):
+	import event_window as ew
+	settings.update('event_ui', {'save_folder': out_dir, 'lpf_hz': 2000})       # as an older window saved it
+	W.Dialogs(monkeypatch, folder=out_dir)
+	w = ew.EventWindow()
+	assert w.lpf.value() == 2000
+	w.close()
+	with open(conftest.CONFIG, encoding='utf-8') as fh:
+		ui = json.load(fh)['event_ui']
+	assert 'save_folder' not in ui and ui['lpf_hz'] == 2000
 
 
 def test_saved_settings_that_no_longer_fit_are_ignored(qapp, settings, monkeypatch, out_dir):

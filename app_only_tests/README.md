@@ -44,6 +44,8 @@ Each run does the following:
 
 `vm/vmlab` drives VirtualBox from this PC. It runs on the Windows venv's Python, only as a remote control: none of it enters the VM.
 
+Each `vmlab` command nudges the VM while it runs, the suite's own step included (VirtualBox bug #1003, `vm/vmlab.py`). A guest that sends no heartbeat for 5 minutes has hung, by its own VBox.log. That says nothing about the app: `vmlab run` stops with exit 75, its screen, stall signs and VBox.log go to `hang-1/` in the run's folder, and the suite runs once more from a clean reset (`rerun.txt` says so). There is no rerun with `--no-reset` or `--again`.
+
 ## The runner
 
 Setup installs no pytest, so the suite brings its own runner. `apptest.py` uses only the standard library and covers the part of pytest the suite uses:
@@ -53,7 +55,7 @@ Setup installs no pytest, so the suite brings its own runner. `apptest.py` uses 
 - `apptest.raises`, `importorskip`, `skip` and `fail`;
 - `-k`, `-m` and `-x`.
 
-A module attribute named `test_...` that is not a function is reported as an error, never skipped silently. A full run collects 206 cases and `--cases quick` collects 200.
+A module attribute named `test_...` that is not a function is reported as an error, never skipped silently. A full run collects 211 cases and `--cases quick` collects 205.
 
 A test still running after 15 minutes has every thread's stack dumped, and the run ends.
 
@@ -124,7 +126,7 @@ The signals are tones and noise of known size, so results can be checked against
 | `test_images.py` | event-image planning and drawing, the No-data row |
 | `test_archive.py` | archived output byte-identical to CDF output, delete or keep CDFs, a damaged row caught and dropped |
 | `test_verifier.py` | the independent verifier: all CSVs match; a doubled cell found, with evidence kept; as its own process; abandon |
-| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, Run into the Settings tab's output folder without asking (its default, Documents\FFTCalculator, made at the first Run; the Output box chooses, resets and is saved), folder-exists question, cancel, input checks, settings saved and restored, the Log box (off by default, applied at once, saved), verification on |
+| `test_window.py` | the real window offscreen: Find, warnings, Download, grouping, Run equal to the backend, Parseval, Run into the Settings tab's output folder without asking (its default, Documents\FFTCalculator, made at the first Run; the Output box chooses, resets and is saved), folder-exists question, cancel, input checks, settings saved and restored (a retired setting is dropped when the window saves), the Log box (off by default, applied at once, saved), verification on |
 | `test_window_process.py` | the window as its own process: launch, a whole Run, quit while busy (waits then closes, rc 0), force quit (rc 1); no process of it left behind |
 | `test_explorer.py` | the output explorer: states from report.json, differing-files pane, read-only |
 | `test_launcher.py` | `event_ui.py` imports nothing heavy; the Windows lock: one program at a time, children share it, a killed holder leaves nothing, the real app refuses to start (exit 3) while another program holds it |

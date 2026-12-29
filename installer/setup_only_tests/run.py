@@ -28,7 +28,7 @@ import vmlab  # noqa: E402
 
 ALL = ['file', 'refuse', 'fresh', 'time', 'held', 'reinstall', 'unicode', 'killed', 'upgrade', 'legacy', 'wizard']
 QUICK = ['file', 'refuse', 'fresh']
-OLDER = '2026.12.16'                 # the version `upgrade` starts from
+OLDER = '2026.12.28'                 # the version `upgrade` starts from
 FOLDER = 'setup-only'                # C:\vmlab-io\setup-only in the VM
 NEED_GB = 10                         # free commit wanted before a 6 GB VM starts
 # Every package the installed app needs, and the app's own entry modules (imported, not run).
@@ -108,8 +108,20 @@ def prepare(lab, setup, cases):
 	return out, facts, len(rows)
 
 
-def report(run, facts, cases):
-	"""report.md from results.jsonl; the number of failed checks (None: the run did not reach its end)."""
+def keep_hang(run, p, what, err):
+	"""The guest hung while `what` ran (vmlab.GuestHung): its screen, stall signs and VBox.log into <run>/hang-<what>/,
+	the VM switched off, and the report's note returned. The caller reruns `what` once, from a clean reset."""
+	name = vmlab.vm_name(p)
+	dest = vmlab.keep_hang_evidence(name, os.path.join(run, f'hang-{what}'))
+	vmlab.power_off(name, gracefully=False)
+	vmlab.say(f'{err} Rerunning {what} once from a clean reset. The evidence: {dest}')
+	return (f'{what} was rerun once: the guest hung in the first attempt ({err}). Its screen, stall signs and VBox.log '
+	        f'are in hang-{what}/.')
+
+
+def report(run, facts, cases, rerun=None):
+	"""report.md from results.jsonl; the number of failed checks (None: the run did not reach its end). `rerun`: the
+	note keep_hang returned, when the run was rerun."""
 	rows, times, start, ended = [], [], {}, False
 	path = os.path.join(run, 'results.jsonl')
 	for ln in (open(path, encoding='utf-8') if os.path.exists(path) else ()):
@@ -125,6 +137,8 @@ def report(run, facts, cases):
 	out = [f'# Installer-only tests: FFTCalculator-Setup-{facts["version"]}.exe', '',
 	       f'{len(rows) - len(bad)} of {len(rows)} checks passed; {len(bad)} failed.' + ('' if ended else ' **The run stopped before its end.**'),
 	       '', f'{start.get("os")}, time zone {start.get("zone")}, user {start.get("user")}, started {start.get("start")}. SHA-256 {facts["sha256"]}.', '']
+	if rerun:
+		out += [f'**Rerun:** {rerun}', '']
 	if bad:
 		out += ['## Failed', ''] + [f'- **{r["case"]}**: {r["check"].strip()}. {r["detail"]}' for r in bad] + ['']
 	for c in cases:
@@ -134,6 +148,24 @@ def report(run, facts, cases):
 	with open(os.path.join(run, 'report.md'), 'w', encoding='utf-8') as fh:
 		fh.write('\n'.join(out))
 	return len(bad) if ended else None
+
+
+def run_cases(lab, p, folder, cases, run):
+	"""The VM reset to 'base', the folder copied in, the cases run on its desktop, their results copied out to `run`."""
+	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
+	g = vmlab.reset(lab, p)
+	g.push(folder, vmlab.GUEST_IO)
+	vmlab.say('Copied in. Running on the VM\'s desktop (each case prints when it ends).')
+	try:
+		rc = g.run([vmlab.PS_EXE, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', guest_dir + '\\guest_cases.ps1',
+		            '-Cases', ','.join(cases)], desktop=True)
+		vmlab.say(f'The guest script ended: {rc}')
+	finally:
+		for f in ('results.jsonl', 'logs', 'shots'):
+			try:
+				g.pull(guest_dir + '\\' + f, run)
+			except vmlab.Fail as e:
+				vmlab.say(f'  not copied out: {f}: {e}')
 
 
 def main(argv=None):
@@ -153,25 +185,21 @@ def main(argv=None):
 	vmlab.say(f'Installer-only tests: {", ".join(cases)}. Results: {run}')
 	folder, facts, n = prepare(lab, a.setup, cases)
 	vmlab.say(f'Setup {facts["version"]}, {n} files expected. Bringing the VM up clean...')
-	guest_dir = vmlab.GUEST_IO + '\\' + FOLDER
+	rerun = None
 	try:
-		g = vmlab.reset(lab, p)
-		g.push(folder, vmlab.GUEST_IO)
-		vmlab.say('Copied in. Running on the VM\'s desktop (each case prints when it ends).')
-		try:
-			rc = g.run([vmlab.PS_EXE, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', guest_dir + '\\guest_cases.ps1',
-			            '-Cases', ','.join(cases)], desktop=True)
-			vmlab.say(f'The guest script ended: {rc}')
-		finally:
-			for f in ('results.jsonl', 'logs', 'shots'):
-				try:
-					g.pull(guest_dir + '\\' + f, run)
-				except vmlab.Fail as e:
-					vmlab.say(f'  not copied out: {f}: {e}')
+		for attempt in (1, 2):
+			try:
+				run_cases(lab, p, folder, cases, run)
+				break
+			except vmlab.GuestHung as e:
+				if attempt == 2:
+					vmlab.keep_hang_evidence(vmlab.vm_name(p), os.path.join(run, 'hang-run-again'))
+					raise
+				rerun = keep_hang(run, p, 'run', e)
 	finally:
 		vmlab.power_off(vmlab.vm_name(p), gracefully=False)
 		shutil.rmtree(folder, ignore_errors=True)
-	bad = report(run, facts, cases)
+	bad = report(run, facts, cases, rerun)
 	vmlab.say(f'{"The run stopped before its end" if bad is None else f"{bad} failed"}. {os.path.join(run, "report.md")}')
 	return 0 if bad == 0 else 1
 

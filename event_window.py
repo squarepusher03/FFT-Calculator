@@ -34,6 +34,8 @@ import ffttest
 from download_progress import download_with_progress, source_names
 
 OUTPUT_FOLDER_NAME = 'FFTCalculator'
+# Keys an older window saved in event_ui that nothing reads now: they are dropped when the window next saves.
+RETIRED_SETTINGS = ('save_folder',)      # Run's folder; the Settings tab's output folder took its place
 
 
 def default_output_folder():
@@ -465,9 +467,9 @@ class EventWindow(QMainWindow):
 		folder unless another is chosen; saved on close."""
 		box = QGroupBox('Output')
 		grid = QGridLayout(box)
-		self.output_folder = QLineEdit()
-		self.output_folder.setReadOnly(True)
-		self.output_folder.setToolTip('Run writes each request into a folder of its own in here.')
+		self.output_folder_box = QLineEdit()
+		self.output_folder_box.setReadOnly(True)
+		self.output_folder_box.setToolTip('Run writes each request into a folder of its own in here.')
 		self.output_choose = QPushButton('Choose...')
 		self.output_default = QPushButton('Default')
 		self.output_default.setToolTip(f'Back to {OUTPUT_FOLDER_NAME} in your Documents folder.')
@@ -475,7 +477,7 @@ class EventWindow(QMainWindow):
 		self.output_choose.clicked.connect(self._choose_output_folder)
 		self.output_default.clicked.connect(lambda: self._set_output_folder(''))
 		grid.addWidget(QLabel('Folder'), 0, 0)
-		grid.addWidget(self.output_folder, 0, 1)
+		grid.addWidget(self.output_folder_box, 0, 1)
 		grid.addWidget(self.output_choose, 0, 2)
 		grid.addWidget(self.output_default, 0, 3)
 		grid.setColumnStretch(1, 1)
@@ -487,7 +489,7 @@ class EventWindow(QMainWindow):
 
 	def _set_output_folder(self, folder):
 		self._output_folder = folder
-		self.output_folder.setText(os.path.normpath(self._output_root()))
+		self.output_folder_box.setText(os.path.normpath(self._output_root()))
 
 	def _choose_output_folder(self):
 		root = self._output_root()
@@ -504,31 +506,31 @@ class EventWindow(QMainWindow):
 		grid = QGridLayout(box)
 		self.log_enabled = QCheckBox('Write a log, one file a day (errors and their details, for finding out what '
 		                             'went wrong)')
-		self.log_folder = QLineEdit()
-		self.log_folder.setReadOnly(True)
+		self.log_folder_box = QLineEdit()
+		self.log_folder_box.setReadOnly(True)
 		self.log_choose = QPushButton('Choose...')
 		self._log_folder = ''         # '' = app_log.default_folder()
 		self.log_enabled.toggled.connect(self._apply_log)
 		self.log_choose.clicked.connect(self._choose_log_folder)
 		grid.addWidget(self.log_enabled, 0, 0, 1, 3)
 		grid.addWidget(QLabel('Folder'), 1, 0)
-		grid.addWidget(self.log_folder, 1, 1)
+		grid.addWidget(self.log_folder_box, 1, 1)
 		grid.addWidget(self.log_choose, 1, 2)
 		grid.setColumnStretch(1, 1)
 		return box
 
 	def _choose_log_folder(self):
-		start_dir = self.log_folder.text() or app_log.default_folder()
+		start_dir = self.log_folder_box.text() or app_log.default_folder()
 		path = QFileDialog.getExistingDirectory(self, 'Choose the log folder', start_dir)
 		if path:
-			same = os.path.normcase(os.path.abspath(path)) == os.path.normcase(app_log.default_folder())
-			self._log_folder = '' if same else os.path.normpath(path)
+			is_default = os.path.normcase(os.path.abspath(path)) == os.path.normcase(app_log.default_folder())
+			self._log_folder = '' if is_default else os.path.normpath(path)
 			self._apply_log()
 
 	def _apply_log(self, *_):
 		"""The Log box into app_log, for this process, at once."""
 		folder = app_config.native_path(self._log_folder) if self._log_folder else app_log.default_folder()
-		self.log_folder.setText(os.path.normpath(folder))
+		self.log_folder_box.setText(os.path.normpath(folder))
 		app_log.configure(self.log_enabled.isChecked(), folder)
 
 	def _apply_app_settings(self, cfg):
@@ -1204,8 +1206,9 @@ class EventWindow(QMainWindow):
 			task.progress.emit(0, 0, 'Computing FFTs ...')
 
 			def progress(files_done, n_files, n_written, n_artifacts):
-				task.progress.emit(files_done, n_files, f'Computing FFTs: {files_done} of {n_files} file(s); '
-				                                        f'{n_written} of {n_artifacts} event(s) and image(s) written ...')
+				message = (f'Computing FFTs: {files_done} of {n_files} file(s); '
+				           f'{n_written} of {n_artifacts} event(s) and image(s) written ...')
+				task.progress.emit(files_done, n_files, message)
 
 			# Each event and event image is written as soon as its FFTs are complete, and its spectra are dropped
 			# then. Cancel or quit stops the Run once the workers finish the files they hold; what is written stays.
@@ -1318,6 +1321,7 @@ class EventWindow(QMainWindow):
 	def _save_settings(self):
 		try:
 			app_config.update('event_ui', self._settings())
+			app_config.forget('event_ui', RETIRED_SETTINGS)
 			for section, values in self._app_settings().items():
 				app_config.update(section, values)
 		except OSError as exc:
